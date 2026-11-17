@@ -607,9 +607,14 @@ function publicCouponHandlers(pool) {
       if (limited(req, res)) return;
       try {
         const p = req.body || {};
-        if (!p.phone) return res.json({ valid: false, error: 'Preencha seu WhatsApp acima para validar o cupom.' });
-        const c = await findCustomer(pool, { phone: p.phone });
-        if (!c) return res.json({ valid: false, error: 'Use o WhatsApp cadastrado no Cliente Black (o que recebeu o cupom).' });
+        // identificação pelo CPF (pedido do dono 17/11: sem exigir o WhatsApp cadastrado); phone fica só de fallback
+        const cpfDig = onlyDigits(p.cpf || '');
+        let c = null;
+        if (cpfDig.length === 11) c = await findCustomer(pool, { cpf: cpfDig });
+        if (!c && p.phone) c = await findCustomer(pool, { phone: p.phone });
+        if (!c) return res.json({ valid: false, error: cpfDig.length === 11
+          ? 'CPF não encontrado no Cliente Black — confira o número ou faça seu cadastro na loja.'
+          : 'Preencha seu CPF acima para validar o cupom.' });
         const chk = await checkCoupon(pool, { code: p.code || '', customer: c, subtotal: p.subtotal });
         if (chk.error) return res.json({ valid: false, error: chk.error });
         const gift = String(chk.coupon.gift_label || '').trim();
@@ -624,14 +629,16 @@ function publicCouponHandlers(pool) {
     redeem: async (req, res) => {
       if (limited(req, res)) return;
       try {
-        const { code, ref, phone } = req.body || {};
+        const { code, ref, phone, cpf } = req.body || {};
         const cod = String(code || '').trim();
         const cp = (await pool.query('SELECT * FROM coupons WHERE upper(code) = upper($1)', [cod])).rows[0];
         if (!cp) return res.json({ redeemed: false });
-        // compartilhado (max_uses>0): resgate por cliente em coupon_redemptions — precisa do phone
+        // compartilhado (max_uses>0): resgate por cliente em coupon_redemptions — identifica por CPF (fallback phone)
         if (Number(cp.max_uses) > 0) {
-          const c = phone ? await findCustomer(pool, { phone }) : null;
-          if (!c) return res.json({ redeemed: false, error: 'Cliente não identificado — envie o phone.' });
+          const cpfDig = onlyDigits(cpf || '');
+          let c = cpfDig.length === 11 ? await findCustomer(pool, { cpf: cpfDig }) : null;
+          if (!c && phone) c = await findCustomer(pool, { phone });
+          if (!c) return res.json({ redeemed: false, error: 'Cliente não identificado — envie o cpf (ou phone).' });
           const r = await pool.query(
             `INSERT INTO coupon_redemptions (id, coupon_id, customer_id, sale_id)
              SELECT $1, $2, $3, $4
