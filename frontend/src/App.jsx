@@ -1438,6 +1438,20 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   const [lastReceipt,setLastReceipt]=useState(null);
   const [autoFlow,setAutoFlow]=useState(false);
   const [cbQuote,setCbQuote]=useState(null); // cotação Cliente Black do servidor
+  // ── Peça no site: popup "qual variação saiu?" (só matriz/e-commerce — é o estoque que o site vende)
+  const [siteLinkMap,setSiteLinkMap]=useState(null);
+  const [variantPick,setVariantPick]=useState(null); // {product, link}
+  useEffect(()=>{
+    if(activeStockId!=="shared_matriz"){setSiteLinkMap(null);return;}
+    let alive=true;
+    api.getSiteLinks().then(d=>{
+      if(!alive||!d?.links)return;
+      const m={};
+      d.links.forEach(l=>{let v=[];try{v=JSON.parse(l.variants||"[]")}catch{}m[String(l.sku||"").toUpperCase()]={site_product:l.site_product,photo:l.photo,variants:v};});
+      setSiteLinkMap(m);
+    }).catch(()=>{});
+    return ()=>{alive=false;};
+  },[activeStockId]);
   const [tierEditing,setTierEditing]=useState(false); // editor do desconto BLACK
   const [tierEditVal,setTierEditVal]=useState("");
 
@@ -1818,8 +1832,16 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   // Cash change for current method
   const cashChange=currentMethod==="Dinheiro"&&cashReceived?(+cashReceived)-remaining:0;
 
+  const pushToCart=(p,variant)=>{
+    setCart(prev=>{const ex=prev.find(i=>i.id===p.id);
+      if(ex){return prev.map(i=>i.id===p.id?{...i,qty:i.qty+1,site_variants:variant?[...(i.site_variants||[]),{color:variant.color||"",size:variant.size||""}]:i.site_variants}:i);}
+      return[...prev,{...p,qty:1,site_variants:variant?[{color:variant.color||"",size:variant.size||""}]:undefined}];});
+  };
   const addToCart=(p)=>{
-    setCart(prev=>{const ex=prev.find(i=>i.id===p.id);if(ex){return prev.map(i=>i.id===p.id?{...i,qty:i.qty+1}:i);}return[...prev,{...p,qty:1}];});
+    // Peça vinculada ao site com grade: o caixa marca a variação que está saindo (foto) → baixa certa no site
+    const link=siteLinkMap?siteLinkMap[String(p.sku||"").toUpperCase()]:null;
+    if(link&&(link.variants?.length||0)>1){setVariantPick({product:p,link});return;}
+    pushToCart(p,link&&link.variants?.length===1?link.variants[0]:null);
   };
 
   // Add payment method
@@ -1902,7 +1924,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
     const empIdAtual=folhaEmpIdRef.current||folhaEmpId||"";
     const fullDiscountLabel=[discountValue>0?discountLabel:"",couponValue>0?`Cupom ${couponApplied?.code||couponTyped} ${couponPctBase>0?couponPctBase+"%":fmt(couponValue)}`:"",tierDiscountValue>0?`Cliente Black ${cbQuote?.customer?.tier_label||""} ${tierPctShown}%${tierOverrideOn?" ajustado":""} à vista`:"",balanceUsed>0?`Saldo Cliente Black (${fmt(balanceUsed)})`:""].filter(Boolean).join(" + ");
     // Leve 4 Pague 3: o brinde vira item de R$0 (baixa estoque, não entra na conta nem como desconto)
-    let saleItems=cart.map(i=>({name:i.name,qty:i.qty,price:i.price,id:i.id}));
+    let saleItems=cart.map(i=>({name:i.name,qty:i.qty,price:i.price,id:i.id,...(i.site_variants&&i.site_variants.length?{site_variants:i.site_variants}:{})}));
     if(promo43Free>0){
       const freeLeft={};
       const byPrice={};
@@ -1914,8 +1936,9 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
         const take=Math.min(freeLeft[k]||0,it.qty);
         if(take>0){
           freeLeft[k]-=take;
-          if(it.qty-take>0)out.push({...it,qty:it.qty-take});
-          out.push({...it,qty:take,price:0,name:it.name+" 🎁 BRINDE"});
+          const sv=it.site_variants||[];
+          if(it.qty-take>0)out.push({...it,qty:it.qty-take,...(sv.length?{site_variants:sv.slice(0,it.qty-take)}:{})});
+          out.push({...it,qty:take,price:0,name:it.name+" 🎁 BRINDE",...(sv.length>it.qty-take?{site_variants:sv.slice(it.qty-take)}:{site_variants:undefined})});
         } else out.push(it);
       }
       saleItems=out;
@@ -1996,6 +2019,28 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
         <button onClick={addSaleTab} style={{padding:"8px 12px",borderRadius:10,border:"1px dashed "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:18,fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",lineHeight:1}} title="Nova venda (Ctrl+T)">+</button>
       </div>
 
+      {variantPick&&(()=>{const vp=variantPick;return(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.72)",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setVariantPick(null)}>
+          <div style={{background:C.s1,border:`1px solid ${C.brdH}`,borderRadius:14,padding:18,maxWidth:560,width:"100%",maxHeight:"85vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
+            <div style={{fontWeight:800,fontSize:15,marginBottom:2}}>🛒 Peça do SITE — qual variação está saindo?</div>
+            <div style={{fontSize:12,color:C.dim,marginBottom:12}}>{vp.product.sku} · no site como <em>{vp.link.site_product||vp.product.name}</em> — marque a certa pra baixar o estoque online sem erro.</div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(140px,1fr))",gap:8}}>
+              {vp.link.variants.map((v,i)=>(
+                <button key={i} onClick={()=>{pushToCart(vp.product,v);setVariantPick(null);showToast(`✓ ${[v.color,v.size].filter(Boolean).join(" · ")||"variação"} — baixa no site certinha`);}}
+                  style={{background:C.s2,border:`1px solid ${C.brd}`,borderRadius:10,padding:8,cursor:"pointer",color:"inherit",fontFamily:"inherit",display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>
+                  {(v.photo||vp.link.photo)?<img src={v.photo||vp.link.photo} alt="" style={{width:110,height:110,objectFit:"cover",borderRadius:8}}/>:<div style={{fontSize:38}}>🖤</div>}
+                  <div style={{fontSize:12,fontWeight:700,lineHeight:1.2,textAlign:"center"}}>{v.color||"—"}</div>
+                  {v.size?<div style={{fontSize:11,color:C.gold,fontWeight:800}}>Tam {v.size}</div>:null}
+                </button>
+              ))}
+            </div>
+            <button onClick={()=>{pushToCart(vp.product,null);setVariantPick(null);}}
+              style={{marginTop:12,width:"100%",padding:"10px 12px",borderRadius:10,border:`1px dashed ${C.brd}`,background:"transparent",color:C.dim,cursor:"pointer",fontFamily:"inherit",fontSize:12}}>
+              Não sei — pular (o site baixa da variação com mais estoque)
+            </button>
+          </div>
+        </div>
+      );})()}
       <div style={{display:"flex",gap:16,flexWrap:"wrap",animation:"fadeIn .2s ease"}}>
       <div style={{flex:1,minWidth:280}}>
         <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:4}}>

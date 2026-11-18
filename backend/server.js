@@ -352,6 +352,52 @@ app.post('/api/raffle/draw', requireRole('admin', 'gestor'), async (req, res) =>
 const SITE_CONF_STOCKS = ['loja1', 'loja2'];
 const SITE_CONF_LABEL = { loja1: 'Divino', loja2: 'São João', shared_matriz: 'Matriz' };
 
+// Venda na matriz/e-commerce baixa a peça vinculada também no SITE (pedido do dono 18/11).
+// A variação vem do popup do caixa (item.site_variants); sem escolha, o site baixa
+// da variação de maior estoque. Lojas 1/2 ficam fora: o pool online delas já é
+// capado no estoque vivo. Fire-and-forget — falha nunca afeta a venda.
+const CHECKOUT_URL = (process.env.CHECKOUT_URL || '').replace(/\/$/, '');
+const CHECKOUT_TOKEN = process.env.CHECKOUT_TOKEN || '';
+async function siteDebitFromSale(saleId, items) {
+  if (!CHECKOUT_URL || !CHECKOUT_TOKEN || !Array.isArray(items) || !items.length) return;
+  const ids = [...new Set(items.map(i => i && i.id).filter(Boolean))];
+  if (!ids.length) return;
+  const prods = await queryAll('SELECT id, sku FROM products WHERE id = ANY($1)', [ids]);
+  const skuOf = Object.fromEntries(prods.map(p => [p.id, String(p.sku || '').toUpperCase()]));
+  const allSkus = [...new Set(Object.values(skuOf).filter(Boolean))];
+  if (!allSkus.length) return;
+  const linked = new Set((await queryAll('SELECT sku FROM site_links WHERE sku = ANY($1)', [allSkus])).map(r => r.sku));
+  const out = [];
+  for (const it of items) {
+    const sku = skuOf[it.id];
+    if (!sku || !linked.has(sku)) continue;
+    const qty = Math.max(1, parseInt(it.qty) || 1);
+    const chosen = (Array.isArray(it.site_variants) ? it.site_variants : []).slice(0, qty);
+    for (const v of chosen) out.push({ erp_sku: sku, qty: 1, color: v.color || '', size: v.size || '' });
+    if (qty - chosen.length > 0) out.push({ erp_sku: sku, qty: qty - chosen.length });
+  }
+  if (!out.length) return;
+  for (let t = 1; t <= 3; t++) {
+    try {
+      const r = await fetch(`${CHECKOUT_URL}/api/integration/erp-sale`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-integration-token': CHECKOUT_TOKEN },
+        body: JSON.stringify({ sale_id: `pdv_${saleId}`, origin: 'pdv-matriz', items: out }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (r.ok) {
+        const j = await r.json().catch(() => ({}));
+        if (!j.duplicate) console.log(`🛒 Baixa no site (venda PDV ${saleId}):`, JSON.stringify(j.items || out));
+        return;
+      }
+      throw new Error(`HTTP ${r.status}`);
+    } catch (e) {
+      if (t === 3) throw e;
+      await new Promise(rs => setTimeout(rs, 1500 * t));
+    }
+  }
+}
+
 // Tudo que está no site + status de conferência por loja (o sino do App usa isso)
 app.get('/api/site-links', async (req, res) => {
   try {
@@ -964,6 +1010,11 @@ app.post('/api/sales', async (req, res) => {
     }
 
     await client.query('COMMIT');
+
+    // Peça vinculada vendida na matriz/e-commerce → baixa também no site
+    if (ins.rowCount > 0 && s.stock_id === 'shared_matriz') {
+      siteDebitFromSale(id, s.items).catch(e => console.error('🛒 Baixa site:', e.message));
+    }
 
     // Sorteio: garante o número da sorte (idempotente; normalmente o PDV já reservou antes do cupom)
     let lucky_numbers = null;
