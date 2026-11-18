@@ -84,6 +84,8 @@ app.post('/api/loyalty/public-coupon-check', publicCoupons.check);
 app.post('/api/loyalty/public-coupon-redeem', publicCoupons.redeem);
 // Página pública de adesão (link enviado pelo chat/bio) — mesma origem do endpoint acima
 app.get('/cliente-black', (req, res) => res.sendFile(path.join(__dirname, 'public', 'cliente-black.html')));
+// Contagem de estoque multi-dispositivo: link público por loja (token), equipe conta do celular
+require('./contagem').setup(app, pool);
 
 // ─── ETIQUETAS 50x75 — fila pro agente local da Elgin L42 (PC da loja) ───
 // 04/11: o caminho Chrome→driver girava/desalinhava a impressão sem conserto confiável;

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Contagem de Estoque — D'Black</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  :root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #101014; color: #EDEAE4; min-height: 100vh; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 16px 16px 90px; }
+  h1 { font-size: 20px; display: flex; align-items: center; gap: 8px; }
+  h1 small { font-size: 12px; color: #C9A15C; font-weight: 600; letter-spacing: 1px; }
+  .sub { font-size: 12.5px; color: #9B978F; margin: 4px 0 14px; }
+  .card { background: #1A1A20; border: 1px solid #2E2E36; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  input { width: 100%; background: #121217; border: 1.5px solid #2E2E36; border-radius: 12px; padding: 14px; color: #EDEAE4; font-size: 16px; outline: none; }
+  input:focus { border-color: #C9A15C; }
+  button { border: none; border-radius: 12px; padding: 14px 16px; font-size: 16px; font-weight: 700; cursor: pointer; }
+  .btn-gold { background: #C9A15C; color: #14110B; width: 100%; }
+  .btn-sec { background: #26262E; color: #EDEAE4; }
+  .res { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 4px; border-bottom: 1px solid #22222A; cursor: pointer; }
+  .res:last-child { border-bottom: none; }
+  .res .nm { font-size: 14.5px; font-weight: 600; }
+  .res .dt { font-size: 12px; color: #9B978F; margin-top: 2px; }
+  .res .sku { color: #C9A15C; font-weight: 700; font-size: 13px; white-space: nowrap; }
+  .pill { font-size: 11px; background: rgba(201,161,92,.14); color: #C9A15C; border-radius: 999px; padding: 3px 10px; font-weight: 700; }
+  .qtybox { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+  .qtybox button { width: 56px; height: 56px; font-size: 26px; }
+  .qtybox input { text-align: center; font-size: 26px; font-weight: 800; height: 56px; padding: 0; }
+  .mine { font-size: 13.5px; }
+  .mine .row { display: flex; justify-content: space-between; align-items: center; padding: 9px 2px; border-bottom: 1px solid #22222A; }
+  .mine .row:last-child { border-bottom: none; }
+  .del { background: none; border: none; color: #E5735F; font-size: 13px; font-weight: 700; padding: 6px 8px; cursor: pointer; }
+  .foot { position: fixed; left: 0; right: 0; bottom: 0; background: #14141A; border-top: 1px solid #2E2E36; padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); display: flex; justify-content: space-between; font-size: 13px; }
+  .foot b { color: #C9A15C; }
+  .toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); background: #2F5D3A; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; font-weight: 700; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 10; }
+  .toast.on { opacity: 1; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>✦ Contagem de Estoque <small id="loja"></small></h1>
+  <div class="sub" id="status">Carregando…</div>
+
+  <div class="card hide" id="nomeCard">
+    <div style="font-size:14px;margin-bottom:10px">Seu nome (aparece nos lançamentos):</div>
+    <input id="nome" placeholder="Ex: Eliane" autocomplete="off">
+    <button class="btn-gold" style="margin-top:10px" onclick="salvarNome()">Começar a contar</button>
+  </div>
+
+  <div id="app" class="hide">
+    <div class="card">
+      <input id="busca" placeholder="Código da etiqueta (DBK-…) ou nome da peça" autocomplete="off" inputmode="search">
+      <div id="resultados"></div>
+    </div>
+
+    <div class="card hide" id="prodCard">
+      <div class="nm" id="pNome" style="font-size:16px;font-weight:700"></div>
+      <div class="dt" id="pDet" style="color:#9B978F;font-size:13px;margin-top:3px"></div>
+      <div class="qtybox">
+        <button class="btn-sec" onclick="mudaQty(-1)">−</button>
+        <input id="qty" type="number" inputmode="numeric" value="1" min="1" max="500">
+        <button class="btn-sec" onclick="mudaQty(1)">+</button>
+      </div>
+      <button class="btn-gold" style="margin-top:12px" id="btnAdd" onclick="lancar()">✓ Lançar contagem</button>
+      <button class="btn-sec" style="margin-top:8px;width:100%" onclick="fecharProd()">Cancelar</button>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <b style="font-size:14px">Minhas contagens</b>
+        <span class="pill" id="meuTotal">0 peças</span>
+      </div>
+      <div class="mine" id="minhas"><div style="color:#9B978F;padding:8px 0">Nada lançado ainda.</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="foot"><span>Equipe: <b id="fPessoas">–</b></span><span>Sessão: <b id="fTotal">– peças</b> · <b id="fProd">– produtos</b></span></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const token = new URLSearchParams(location.search).get('t') || '';
+const api = (p, o) => fetch('/api/public-count/' + token + p, o).then(async r => {
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('Erro ' + r.status));
+  return j;
+});
+let prodSel = null, nomeAtual = localStorage.getItem('contagem_nome') || '';
+const $ = id => document.getElementById(id);
+const toast = (t, cor) => { const el = $('toast'); el.textContent = t; el.style.background = cor || '#2F5D3A'; el.classList.add('on'); setTimeout(() => el.classList.remove('on'), 1800); };
+
+async function init() {
+  if (!token) { $('status').textContent = 'Link inválido — peça o link certo da sua loja.'; return; }
+  try {
+    const s = await api('/session');
+    $('loja').textContent = s.titulo || s.stock_id;
+    if (s.status !== 'aberta') { $('status').textContent = '⛔ Esta contagem já foi finalizada.'; return; }
+    $('status').textContent = 'Digite o código da etiqueta, confira a peça e lance a quantidade. Pode contar junto com as colegas — tudo soma.';
+    atualizarRodape(s.totais);
+    if (nomeAtual) { $('app').classList.remove('hide'); carregarMinhas(); }
+    else $('nomeCard').classList.remove('hide');
+    setInterval(async () => { try { atualizarRodape((await api('/session')).totais); } catch {} }, 30000);
+  } catch (e) { $('status').textContent = '⚠ ' + e.message; }
+}
+function atualizarRodape(t) { $('fPessoas').textContent = t.pessoas; $('fTotal').textContent = t.pecas + ' peças'; $('fProd').textContent = t.produtos + ' produtos'; }
+function salvarNome() {
+  const n = $('nome').value.trim(); if (n.length < 2) return toast('Escreva seu nome', '#B44');
+  nomeAtual = n; localStorage.setItem('contagem_nome', n);
+  $('nomeCard').classList.add('hide'); $('app').classList.remove('hide'); carregarMinhas();
+}
+let tBusca = null;
+$('busca') && document.addEventListener('input', e => {
+  if (e.target.id !== 'busca') return;
+  clearTimeout(tBusca);
+  tBusca = setTimeout(async () => {
+    const q = $('busca').value.trim();
+    if (q.length < 2) { $('resultados').innerHTML = ''; return; }
+    try {
+      const rs = await api('/search?q=' + encodeURIComponent(q));
+      $('resultados').innerHTML = rs.length ? rs.map(p => `
+        <div class="res" onclick='selecionar(${JSON.stringify(JSON.stringify(p))})'>
+          <div><div class="nm">${p.name}</div><div class="dt">${[p.size, p.color, p.category].filter(Boolean).join(' · ')}</div></div>
+          <div class="sku">${p.sku}</div>
+        </div>`).join('') : '<div style="color:#9B978F;padding:10px 4px;font-size:13px">Nenhuma peça ativa encontrada.</div>';
+    } catch (err) { toast(err.message, '#B44'); }
+  }, 280);
+});
+function selecionar(js) {
+  prodSel = JSON.parse(js);
+  $('pNome').textContent = prodSel.name;
+  $('pDet').textContent = [prodSel.sku, prodSel.size, prodSel.color].filter(Boolean).join(' · ');
+  $('qty').value = 1;
+  $('prodCard').classList.remove('hide');
+  $('resultados').innerHTML = ''; $('busca').value = '';
+  $('prodCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function fecharProd() { prodSel = null; $('prodCard').classList.add('hide'); $('busca').focus(); }
+function mudaQty(d) { const i = $('qty'); i.value = Math.max(1, Math.min(500, (parseInt(i.value) || 1) + d)); }
+async function lancar() {
+  if (!prodSel) return;
+  const qty = parseInt($('qty').value);
+  if (!qty || qty < 1 || qty > 500) return toast('Quantidade inválida', '#B44');
+  $('btnAdd').disabled = true;
+  try {
+    const r = await api('/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ product_id: prodSel.id, qty, counter: nomeAtual }) });
+    toast(`✓ ${qty}x lançado — total do produto: ${r.total_produto}`);
+    fecharProd(); carregarMinhas();
+    api('/session').then(s => atualizarRodape(s.totais)).catch(() => {});
+  } catch (e) { toast(e.message, '#B44'); }
+  $('btnAdd').disabled = false;
+}
+async function carregarMinhas() {
+  try {
+    const rs = await api('/entries?counter=' + encodeURIComponent(nomeAtual));
+    const tot = rs.reduce((s, r) => s + r.qty, 0);
+    $('meuTotal').textContent = tot + ' peças';
+    $('minhas').innerHTML = rs.length ? rs.map(r => `
+      <div class="row">
+        <div><b>${r.qty}x</b> ${r.name} <span style="color:#9B978F">· ${[r.sku, r.size].filter(Boolean).join(' · ')}</span></div>
+        <button class="del" onclick="desfazer('${r.id}')">desfazer</button>
+      </div>`).join('') : '<div style="color:#9B978F;padding:8px 0">Nada lançado ainda.</div>';
+  } catch {}
+}
+async function desfazer(id) {
+  try { await api('/entries/' + id, { method: 'DELETE' }); toast('Lançamento desfeito', '#6B4A9E'); carregarMinhas(); api('/session').then(s => atualizarRodape(s.totais)).catch(() => {}); }
+  catch (e) { toast(e.message, '#B44'); }
+}
+init();
+</script>
+</body>
+</html>
