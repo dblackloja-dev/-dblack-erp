@@ -51,7 +51,10 @@
 
   <div id="app" class="hide">
     <div class="card">
-      <input id="busca" placeholder="Código da etiqueta (DBK-…) ou nome da peça" autocomplete="off" inputmode="search">
+      <div style="display:flex;gap:8px">
+        <input id="busca" placeholder="Código da etiqueta" autocomplete="off" inputmode="numeric">
+        <button class="btn-sec" id="btnTeclado" style="min-width:60px;flex-shrink:0" onclick="trocarTeclado()">ABC</button>
+      </div>
       <div id="resultados"></div>
     </div>
 
@@ -136,13 +139,23 @@ function selecionar(js) {
   $('resultados').innerHTML = ''; $('busca').value = '';
   $('prodCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
-function fecharProd() { prodSel = null; $('prodCard').classList.add('hide'); $('busca').focus(); }
+function fecharProd() { prodSel = null; $('prodCard').classList.add('hide'); focarBusca(); }
+function focarBusca() { const b = $('busca'); b.value = ''; b.focus(); b.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+function trocarTeclado() {
+  const b = $('busca'), numerico = b.getAttribute('inputmode') === 'numeric';
+  b.blur();
+  b.setAttribute('inputmode', numerico ? 'search' : 'numeric');
+  b.setAttribute('placeholder', numerico ? 'Nome da peça ou código' : 'Código da etiqueta');
+  $('btnTeclado').textContent = numerico ? '123' : 'ABC';
+  b.focus();
+}
 function mudaQty(d) { const i = $('qty'); i.value = Math.max(1, Math.min(500, (parseInt(i.value) || 1) + d)); }
 async function lancar() {
   if (!prodSel) return;
   const qty = parseInt($('qty').value);
   if (!qty || qty < 1 || qty > 500) return toast('Quantidade inválida', '#B44');
   $('btnAdd').disabled = true;
+  focarBusca(); // volta pro campo de código ainda no toque (mantém o teclado aberto no iPhone)
   try {
     const r = await api('/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ product_id: prodSel.id, qty, counter: nomeAtual }) });
     toast(`✓ ${qty}x lançado — total do produto: ${r.total_produto}`);
