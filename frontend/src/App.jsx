@@ -1461,9 +1461,11 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   // ── OFERTA (2 preços): à vista (PIX/PIX Chave/Dinheiro) cobra priceAvista; qualquer outra
   // forma (ou mix) cobra price (cartão). Preço é FIXO: nenhum desconto incide sobre ofertas.
   const _avMethods=["PIX","PIX Chave","Dinheiro"];
+  // Vale presente foi comprado com dinheiro — resgate paga preço à vista
+  const _isAvistaMethod=(m)=>_avMethods.includes(m)||String(m||"").startsWith("Vale ");
   const payIsAvista=(tab.payments||[]).length
-    ?(tab.payments||[]).every(p=>_avMethods.includes(p.method))
-    :(m=>m==="DINHEIRO"||m.startsWith("PIX"))((tab.currentMethod||"PIX").toUpperCase());
+    ?(tab.payments||[]).every(p=>_isAvistaMethod(p.method))
+    :(m=>m==="DINHEIRO"||m.startsWith("PIX")||m.startsWith("VALE"))((tab.currentMethod||"PIX").toUpperCase());
   const cart=cartRaw.map(i=>(+i.priceAvista>0?{...i,offer:true,price:payIsAvista?+i.priceAvista:+i.price}:i));
   const cartCustomer=tab.customer;
   const cartDiscount=tab.discount;
@@ -1516,6 +1518,16 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   // Enter=avançar  Esc=voltar  Ctrl+T=nova aba  Ctrl+W=fechar aba
   useEffect(()=>{
     const handler=(e)=>{
+      // 🎁 Modais do vale presente abertos: atalhos globais desligados (Enter/Esc são deles)
+      if(giftRedeem||giftSell||giftDone){
+        if(e.key==="Escape"){
+          e.preventDefault();
+          if(giftDone)setGiftDone(null);
+          else if(giftRedeem&&!giftRedeem.busy)setGiftRedeem(null);
+          else if(giftSell&&!giftSell.busy)setGiftSell(null);
+        }
+        return;
+      }
       // Ctrl+T = new sale tab
       if(e.ctrlKey && e.key==="t"){e.preventDefault();addSaleTab();return;}
       // Ctrl+W = close current tab
@@ -1691,7 +1703,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   const custObjSel=customers.find(c=>c.name===cartCustomer);
   const manualPct=discountableSub>0?Math.round(discountValue/discountableSub*10000)/100:0;
   // PIX Chave também é à vista — conta como PIX pra cotação (cupom e desconto de nível)
-  const payMethodForQuote=payments.length?(payments.every(p=>["PIX","PIX Chave","Dinheiro"].includes(p.method))?"PIX":"CREDITO"):((tab.currentMethod||"PIX").toUpperCase()==="DINHEIRO"?"DINHEIRO":(tab.currentMethod||"PIX").toUpperCase().startsWith("PIX")?"PIX":"CREDITO");
+  const payMethodForQuote=payments.length?(payments.every(p=>["PIX","PIX Chave","Dinheiro"].includes(p.method)||String(p.method).startsWith("Vale "))?"PIX":"CREDITO"):((tab.currentMethod||"PIX").toUpperCase()==="DINHEIRO"?"DINHEIRO":(tab.currentMethod||"PIX").toUpperCase().startsWith("PIX")?"PIX":"CREDITO");
   // quoteMatch: mesma elegibilidade (cliente/pagamento/promo) — o subtotal pode ter mudado;
   // o desconto escala localmente com o carrinho em vez de sumir até a cotação nova chegar.
   const couponTyped=(tab.coupon||"").trim().toUpperCase();
@@ -1721,7 +1733,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
   // Total recalculado para uma forma específica (ofertas trocam de preço entre à vista e cartão)
   const _offAv=cartRaw.reduce((s,i)=>s+(+i.priceAvista>0?(+i.priceAvista)*i.qty:0),0);
   const _offCard=cartRaw.reduce((s,i)=>s+(+i.priceAvista>0?(+i.price)*i.qty:0),0);
-  const cartTotalFor=(method)=>Math.round((cartTotal-(payIsAvista?_offAv:_offCard)+(_avMethods.includes(method)?_offAv:_offCard))*100)/100;
+  const cartTotalFor=(method)=>Math.round((cartTotal-(payIsAvista?_offAv:_offCard)+(_isAvistaMethod(method)||method==="Vale Presente"?_offAv:_offCard))*100)/100;
 
   // Cotação Cliente Black a cada mudança de cliente/carrinho/desconto/pagamento.
   // Primeira cotação do cliente sai na hora; as demais com debounce curto — a tela
@@ -1885,6 +1897,11 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
       setShowFolhaSelect(true);
       return;
     }
+    if(method==="Vale Presente"){
+      if(!navigator.onLine)return showToast("Sem internet — não dá pra conferir o saldo do vale agora.","error");
+      setGiftRedeem({code:"",card:null,busy:false});
+      return;
+    }
     if(method==="Dinheiro"){
       setCurrentMethod("Dinheiro");
       setCurrentValue(String(cartTotalFor("Dinheiro")));
@@ -1963,7 +1980,9 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
     setSales(prev=>{const n={...prev};n[activeStore]=[newSale,...(n[activeStore]||[])];return n;});
     // O saldo usado e o cashback são processados pelo servidor (trigger no banco);
     // balance_used vai na venda e é consumido de forma idempotente lá.
+    const giftPay=payments.find(p=>p.gift_code);
     api.createSale({ ...newSale, store_id: newSale.storeId, customer_id: newSale.customerId||'', customer_whatsapp: newSale.customerWhatsapp||'', seller_id: newSale.sellerId||'', discount_label: newSale.discountLabel||'', stock_id: activeStockId, emp_id: newSale.empId||'', discount_auth_by: newSale.discountAuthBy||'',
+      gift_code: giftPay?.gift_code||'', gift_value: giftPay?giftPay.value:0,
       tier_discount_pct: tierDiscountValue>0?tierPctShown:0, tier_discount_value: tierDiscountValue, balance_used: balanceUsed, max_item_promo_pct: manualPct,
       coupon_code: (couponValue>0||couponGift)?(couponApplied?.code||couponTyped):'', coupon_discount_pct: couponValue>0?couponPctBase:0, coupon_discount_value: couponValue }).then(r=>{
       if(r?.error) showToast(r.error,"error");
@@ -1990,10 +2009,59 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
     showToast(empIdAtual?"Compra de colaborador registrada! "+fmt(cartTotal)+" será descontado na folha.":"Venda "+fmt(cartTotal)+" finalizada!");
   };
 
-  const payMethods=["PIX","PIX Chave","Dinheiro","Crédito","Débito","Desc. em Folha"];
+  const payMethods=["PIX","PIX Chave","Dinheiro","Crédito","Débito","Desc. em Folha","Vale Presente"];
   const [folhaEmpId,setFolhaEmpId]=useState("");
   const folhaEmpIdRef=useRef("");
   const [showFolhaSelect,setShowFolhaSelect]=useState(false);
+
+  // ── 🎁 VALE PRESENTE ──
+  const [giftRedeem,setGiftRedeem]=useState(null);   // pagar com vale: {code,card,busy}
+  const [giftSell,setGiftSell]=useState(null);       // vender vale: {value,buyer,buyer_phone,to,method,busy}
+  const [giftDone,setGiftDone]=useState(null);       // vale recém-vendido (via de impressão)
+  const giftPrintRef=useRef(null);
+
+  const giftCheckCode=async()=>{
+    const code=(giftRedeem?.code||"").trim();
+    if(!code)return showToast("Digite o código do vale (ex.: VP-ABC123)","error");
+    setGiftRedeem(g=>({...g,busy:true,card:null}));
+    try{
+      const card=await api.checkGiftCard(code);
+      setGiftRedeem(g=>g?{...g,card,busy:false}:g);
+      if(!card.usable)showToast(card.status!=="ativo"?"Este vale já foi "+(card.status==="usado"?"totalmente utilizado.":"cancelado."):card.expired?"Este vale está vencido.":"Vale sem saldo.","error");
+    }catch(e){
+      setGiftRedeem(g=>g?{...g,busy:false}:g);
+      showToast(e.message,"error");
+    }
+  };
+  const giftApplyPayment=()=>{
+    const card=giftRedeem?.card;
+    if(!card?.usable)return;
+    if(payments.some(p=>p.gift_code))return showToast("Só dá pra usar 1 vale por venda.","error");
+    const giftRemaining=Math.max(0,cartTotalFor("Vale Presente")-payments.reduce((s,p)=>s+p.value,0));
+    const val=Math.round(Math.min(+card.balance,giftRemaining)*100)/100;
+    if(val<=0)return showToast("A venda já está paga.","error");
+    setPayments(prev=>[...prev,{method:"Vale "+card.code,value:val,gift_code:card.code}]);
+    setShowPayPanel(true);
+    setGiftRedeem(null);
+    showToast(val<giftRemaining?"Vale aplicado ("+fmt(val)+") — falta "+fmt(giftRemaining-val)+" em outra forma.":"Vale aplicado! Confirme a venda.");
+  };
+  const giftSellConfirm=async()=>{
+    const g=giftSell||{};
+    const value=Math.round((parseFloat(String(g.value).replace(",","."))||0)*100)/100;
+    if(!(value>0))return showToast("Informe o valor do vale!","error");
+    if(!storeCash.open)return showToast("Abra o caixa!","error");
+    if(!navigator.onLine)return showToast("Sem internet — a venda de vale precisa do servidor (gera o código).","error");
+    setGiftSell(s=>({...s,busy:true}));
+    try{
+      const r=await api.sellGiftCard({sale_id:genId(),value,buyer:g.buyer||"",buyer_phone:g.buyer_phone||"",to_name:g.to||"",payment_method:g.method||"Dinheiro",store_id:activeStore,seller:loggedUser?.name||"",seller_id:loggedUser?.id||""});
+      setGiftSell(null);
+      setGiftDone(r.card);
+      showToast("Vale "+r.card.code+" vendido! "+fmt(value)+" ("+(g.method||"Dinheiro")+")");
+    }catch(e){
+      setGiftSell(s=>s?{...s,busy:false}:s);
+      showToast("Erro: "+e.message,"error");
+    }
+  };
 
   return(
     <div>
@@ -2017,6 +2085,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
           </button>;
         })}
         <button onClick={addSaleTab} style={{padding:"8px 12px",borderRadius:10,border:"1px dashed "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:18,fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",lineHeight:1}} title="Nova venda (Ctrl+T)">+</button>
+        <button onClick={()=>{if(!navigator.onLine)return showToast("Sem internet — a venda de vale precisa do servidor (gera o código).","error");setGiftSell({value:"",buyer:"",buyer_phone:"",to:"",method:"PIX",busy:false});}} style={{marginLeft:"auto",padding:"8px 14px",borderRadius:10,border:"1px solid "+C.gold,background:"rgba(255,215,64,.08)",color:C.gold,cursor:"pointer",fontSize:12,fontWeight:700,fontFamily:"inherit",whiteSpace:"nowrap"}} title="Vender vale presente">🎁 Vender Vale Presente</button>
       </div>
 
       {variantPick&&(()=>{const vp=variantPick;return(
@@ -2232,7 +2301,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
           {!showPayPanel&&<div>
             <div style={{fontSize:11,color:C.txt,fontWeight:600,marginBottom:6}}>💳 Forma de pagamento:</div>
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4,marginBottom:6}}>
-              {payMethods.map(function(m,mi){var fKey="F"+(mi+3);return <button key={m} style={{...S.payBtn,display:"flex",alignItems:"center",justifyContent:"center",gap:4}} onClick={()=>quickPay(m)}><span style={{fontSize:9,opacity:.5,fontFamily:"monospace"}}>{fKey}</span>{m}</button>;})}
+              {payMethods.map(function(m,mi){var fKey=m==="Vale Presente"?"🎁":"F"+(mi+3);return <button key={m} style={{...S.payBtn,display:"flex",alignItems:"center",justifyContent:"center",gap:4}} onClick={()=>quickPay(m)}><span style={{fontSize:9,opacity:.5,fontFamily:"monospace"}}>{fKey}</span>{m}</button>;})}
             </div>
             <button style={{width:"100%",padding:"8px",borderRadius:8,border:`1px dashed rgba(255,255,255,0.2)`,background:"rgba(255,255,255,0.04)",color:C.txt,cursor:"pointer",fontSize:11,fontFamily:"inherit",fontWeight:500,marginBottom:8}} onClick={()=>setShowPayPanel(true)}>
               ➕ Dividir em duas formas
@@ -2261,7 +2330,7 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
             {!isFullyPaid&&<div>
               <div style={{fontSize:11,color:C.txt,fontWeight:600,marginBottom:6}}>{payments.length===0?"💳 Forma de pagamento:":"➕ Segunda forma:"} <span style={{color:C.gold}}>falta {fmt(remaining)}</span></div>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:3,marginBottom:6}}>
-                {payMethods.map(m=><button key={m} style={{...S.payBtn,...(currentMethod===m?S.payAct:{})}} onClick={()=>{if(m==="Desc. em Folha"){setShowFolhaSelect(true);return;}setCurrentMethod(m);setCashReceived("");}}>{m}</button>)}
+                {payMethods.map(m=><button key={m} style={{...S.payBtn,...(currentMethod===m?S.payAct:{})}} onClick={()=>{if(m==="Desc. em Folha"){setShowFolhaSelect(true);return;}if(m==="Vale Presente"){if(!navigator.onLine)return showToast("Sem internet — não dá pra conferir o saldo do vale agora.","error");setGiftRedeem({code:"",card:null,busy:false});return;}setCurrentMethod(m);setCashReceived("");}}>{m}</button>)}
               </div>
 
               {currentMethod==="Dinheiro"?(<div>
@@ -2332,6 +2401,79 @@ function PDVModule({storeProducts,activeStore,stock,setStock,sales,setSales,cust
           </div>
           {(employees||[]).filter(e=>e.active).length===0&&<div style={{textAlign:"center",color:C.dim,padding:20,fontSize:12}}>Nenhum colaborador ativo cadastrado</div>}
           <button style={{width:"100%",marginTop:12,padding:"8px",borderRadius:8,border:"1px solid "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:11,fontFamily:"inherit"}} onClick={()=>setShowFolhaSelect(false)}>Cancelar</button>
+        </div>
+      </div>}
+
+      {/* ═══ MODAL: 🎁 Pagar com Vale Presente ═══ */}
+      {giftRedeem&&<div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,.7)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center"}} onClick={()=>setGiftRedeem(null)}>
+        <div style={{background:C.s2,borderRadius:16,padding:24,width:380,boxShadow:"0 20px 60px rgba(0,0,0,.5)"}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:16,fontWeight:800,color:C.gold,marginBottom:4}}>🎁 Pagar com Vale Presente</div>
+          <div style={{fontSize:11,color:C.dim,marginBottom:14}}>Digite o código impresso no vale (ex.: VP-ABC123).</div>
+          <div style={{display:"flex",gap:6,marginBottom:10}}>
+            <input autoFocus style={{...S.inp,flex:1,fontSize:16,fontWeight:700,textAlign:"center",letterSpacing:2,textTransform:"uppercase"}} placeholder="VP-______" value={giftRedeem.code} onChange={e=>setGiftRedeem(g=>({...g,code:e.target.value.toUpperCase(),card:null}))} onKeyDown={e=>e.key==="Enter"&&!giftRedeem.busy&&giftCheckCode()}/>
+            <button style={{padding:"8px 14px",borderRadius:8,border:"none",background:C.gold,color:"#000",cursor:"pointer",fontSize:12,fontWeight:700,fontFamily:"inherit",opacity:giftRedeem.busy?.6:1}} disabled={giftRedeem.busy} onClick={giftCheckCode}>{giftRedeem.busy?"...":"Verificar"}</button>
+          </div>
+          {giftRedeem.card&&(giftRedeem.card.usable
+            ?<div style={{background:"rgba(0,230,118,.08)",border:"1px solid rgba(0,230,118,.3)",borderRadius:10,padding:12,marginBottom:10}}>
+              <div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:4}}><span style={{color:C.dim}}>Saldo do vale</span><span style={{fontWeight:800,color:C.grn,fontSize:16}}>{fmt(+giftRedeem.card.balance)}</span></div>
+              {giftRedeem.card.to_name&&<div style={{fontSize:11,color:C.dim,marginBottom:2}}>Para: <strong style={{color:C.txt}}>{giftRedeem.card.to_name}</strong></div>}
+              {giftRedeem.card.expires_at&&<div style={{fontSize:10,color:C.dim}}>Válido até {new Date(giftRedeem.card.expires_at).toLocaleDateString("pt-BR")}</div>}
+            </div>
+            :<div style={{background:"rgba(255,82,82,.08)",border:"1px solid rgba(255,82,82,.3)",borderRadius:10,padding:12,marginBottom:10,fontSize:12,color:C.red,fontWeight:600}}>
+              {giftRedeem.card.status==="usado"?"❌ Este vale já foi totalmente utilizado.":giftRedeem.card.status==="cancelado"?"❌ Este vale foi cancelado.":giftRedeem.card.expired?"❌ Vale vencido em "+new Date(giftRedeem.card.expires_at).toLocaleDateString("pt-BR")+".":"❌ Vale sem saldo."}
+            </div>)}
+          {giftRedeem.card?.usable&&<button style={{width:"100%",padding:"12px",borderRadius:10,border:"none",background:`linear-gradient(135deg,${C.grn},#00C853)`,color:"#000",cursor:"pointer",fontSize:14,fontWeight:800,fontFamily:"inherit",marginBottom:6}} onClick={giftApplyPayment}>
+            ✓ Usar {fmt(Math.min(+giftRedeem.card.balance,Math.max(0,cartTotalFor("Vale Presente")-totalPaid)))} deste vale
+          </button>}
+          <button style={{width:"100%",padding:"8px",borderRadius:8,border:"1px solid "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:11,fontFamily:"inherit"}} onClick={()=>setGiftRedeem(null)}>Cancelar</button>
+        </div>
+      </div>}
+
+      {/* ═══ MODAL: 🎁 Vender Vale Presente ═══ */}
+      {giftSell&&<div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,.7)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center"}} onClick={()=>!giftSell.busy&&setGiftSell(null)}>
+        <div style={{background:C.s2,borderRadius:16,padding:24,width:400,boxShadow:"0 20px 60px rgba(0,0,0,.5)"}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:16,fontWeight:800,color:C.gold,marginBottom:4}}>🎁 Vender Vale Presente</div>
+          <div style={{fontSize:11,color:C.dim,marginBottom:14}}>Gera um código que vale como pagamento em qualquer loja. Validade: 6 meses.</div>
+          <div style={{fontSize:11,color:C.dim,marginBottom:3}}>Valor do vale (R$):</div>
+          <input autoFocus type="number" min={1} style={{...S.inp,width:"100%",fontSize:20,fontWeight:800,textAlign:"center",marginBottom:10}} placeholder="100,00" value={giftSell.value} onChange={e=>setGiftSell(s=>({...s,value:e.target.value}))}/>
+          <div style={{display:"flex",gap:6,marginBottom:10}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:11,color:C.dim,marginBottom:3}}>Quem está comprando:</div>
+              <input style={{...S.inp,width:"100%",fontSize:13}} placeholder="Nome (opcional)" value={giftSell.buyer} onChange={e=>setGiftSell(s=>({...s,buyer:e.target.value}))}/>
+            </div>
+            <div style={{flex:1}}>
+              <div style={{fontSize:11,color:C.dim,marginBottom:3}}>Para presentear:</div>
+              <input style={{...S.inp,width:"100%",fontSize:13}} placeholder="Nome (opcional)" value={giftSell.to} onChange={e=>setGiftSell(s=>({...s,to:e.target.value}))}/>
+            </div>
+          </div>
+          <div style={{fontSize:11,color:C.dim,marginBottom:4}}>Forma de pagamento:</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4,marginBottom:14}}>
+            {["PIX","PIX Chave","Dinheiro","Crédito","Débito"].map(m=><button key={m} style={{...S.payBtn,...(giftSell.method===m?S.payAct:{})}} onClick={()=>setGiftSell(s=>({...s,method:m}))}>{m}</button>)}
+          </div>
+          <button style={{width:"100%",padding:"12px",borderRadius:10,border:"none",background:`linear-gradient(135deg,${C.gold},${C.goldD})`,color:"#000",cursor:"pointer",fontSize:14,fontWeight:800,fontFamily:"inherit",marginBottom:6,opacity:giftSell.busy?.6:1}} disabled={giftSell.busy} onClick={giftSellConfirm}>
+            {giftSell.busy?"Gerando código...":"✓ Vender vale de "+(parseFloat(String(giftSell.value).replace(",","."))>0?fmt(parseFloat(String(giftSell.value).replace(",","."))):"R$ 0,00")}
+          </button>
+          <button style={{width:"100%",padding:"8px",borderRadius:8,border:"1px solid "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:11,fontFamily:"inherit"}} onClick={()=>!giftSell.busy&&setGiftSell(null)}>Cancelar</button>
+        </div>
+      </div>}
+
+      {/* ═══ MODAL: 🎁 Vale vendido — via de impressão ═══ */}
+      {giftDone&&<div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,.7)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center"}}>
+        <div style={{background:C.s2,borderRadius:16,padding:24,width:400,boxShadow:"0 20px 60px rgba(0,0,0,.5)"}} onClick={e=>e.stopPropagation()}>
+          <div ref={giftPrintRef} style={{background:"#fff",color:"#000",borderRadius:8,padding:"18px 14px",textAlign:"center",fontFamily:"monospace",marginBottom:14}}>
+            <div style={{fontSize:15,fontWeight:900,letterSpacing:1}}>D'BLACK STORE</div>
+            <div style={{fontSize:13,fontWeight:700,margin:"6px 0"}}>🎁 VALE PRESENTE 🎁</div>
+            <div style={{borderTop:"1px dashed #000",borderBottom:"1px dashed #000",padding:"10px 0",margin:"8px 0"}}>
+              <div style={{fontSize:24,fontWeight:900,letterSpacing:3}}>{giftDone.code}</div>
+              <div style={{fontSize:20,fontWeight:900,marginTop:6}}>{fmt(+giftDone.value)}</div>
+            </div>
+            {giftDone.to_name&&<div style={{fontSize:12,fontWeight:700}}>Para: {giftDone.to_name}</div>}
+            {giftDone.buyer&&<div style={{fontSize:11}}>De: {giftDone.buyer}</div>}
+            <div style={{fontSize:11,marginTop:8}}>Válido até {giftDone.expires_at?new Date(giftDone.expires_at).toLocaleDateString("pt-BR"):"6 meses"}</div>
+            <div style={{fontSize:10,marginTop:6}}>Apresente este código no caixa de qualquer loja D'Black. Saldo pode ser usado em mais de uma compra. Não é trocável por dinheiro.</div>
+          </div>
+          <button style={{width:"100%",padding:"12px",borderRadius:10,border:"none",background:`linear-gradient(135deg,${C.gold},${C.goldD})`,color:"#000",cursor:"pointer",fontSize:14,fontWeight:800,fontFamily:"inherit",marginBottom:6}} onClick={()=>triggerPrint(giftPrintRef)}>🖨️ Imprimir Vale</button>
+          <button style={{width:"100%",padding:"8px",borderRadius:8,border:"1px solid "+C.brd,background:"transparent",color:C.dim,cursor:"pointer",fontSize:11,fontFamily:"inherit"}} onClick={()=>setGiftDone(null)}>Fechar</button>
         </div>
       </div>}
 

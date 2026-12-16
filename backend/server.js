@@ -982,6 +982,21 @@ app.post('/api/sales', async (req, res) => {
       }
     }
 
+    // 🎁 Vale presente como pagamento: valida ANTES de gravar.
+    // Replay da fila offline (mesmo sale_id já debitado) pula a validação.
+    const giftCode = String(s.gift_code || '').trim().toUpperCase();
+    const giftValue = Math.round((+s.gift_value || 0) * 100) / 100;
+    if (giftCode && giftValue > 0) {
+      const already = await queryOne('SELECT 1 FROM gift_card_uses WHERE sale_id = $1', [id]);
+      if (!already) {
+        const gc = await queryOne('SELECT * FROM gift_cards WHERE code = $1', [giftCode]);
+        if (!gc) return res.status(409).json({ error: 'Vale presente ' + giftCode + ' não encontrado.' });
+        if (gc.status !== 'ativo') return res.status(409).json({ error: 'Vale ' + giftCode + ' já foi ' + (gc.status === 'usado' ? 'totalmente utilizado' : 'cancelado') + '.' });
+        if (gc.expires_at && new Date(gc.expires_at) < new Date()) return res.status(409).json({ error: 'Vale ' + giftCode + ' vencido em ' + new Date(gc.expires_at).toLocaleDateString('pt-BR') + '.' });
+        if (+gc.balance + 0.001 < giftValue) return res.status(409).json({ error: 'Saldo do vale ' + giftCode + ' é R$ ' + (+gc.balance).toFixed(2) + ' — refaça o pagamento.' });
+      }
+    }
+
     // Cupom de campanha: revalida ANTES de gravar (o trigger só marca o resgate)
     if (String(s.coupon_code || '').trim()) {
       const cust = await loyalty.findCustomer(pool, s.customer_id ? { id: s.customer_id } : { phone: s.customer_whatsapp });
@@ -1015,6 +1030,22 @@ app.post('/api/sales', async (req, res) => {
         await client.query(
           'UPDATE stock SET quantity = quantity - $1 WHERE stock_id = $2 AND product_id = $3',
           [item.qty, s.stock_id, item.id]
+        );
+      }
+    }
+
+    // 🎁 Debita o vale presente junto com a venda (idempotente por sale_id)
+    if (ins.rowCount > 0 && giftCode && giftValue > 0) {
+      const useIns = await client.query(
+        `INSERT INTO gift_card_uses (sale_id, code, amount) VALUES ($1,$2,$3) ON CONFLICT (sale_id) DO NOTHING`,
+        [id, giftCode, giftValue]
+      );
+      if (useIns.rowCount > 0) {
+        await client.query(
+          `UPDATE gift_cards SET balance = GREATEST(0, ROUND((balance - $2)::numeric, 2)),
+                 status = CASE WHEN balance - $2 <= 0.009 THEN 'usado' ELSE status END
+           WHERE code = $1`,
+          [giftCode, giftValue]
         );
       }
     }
@@ -1070,6 +1101,30 @@ app.put('/api/sales/:id', async (req, res) => {
       }
     }
 
+    // 🎁 Vale presente no cancelamento:
+    // - venda PAGA com vale → devolve o saldo ao cartão
+    // - venda que VENDEU o vale → cancela o cartão (só se ainda intocado)
+    if (status === 'Cancelada') {
+      const use = (await client.query('SELECT code, amount FROM gift_card_uses WHERE sale_id = $1', [req.params.id])).rows[0];
+      if (use) {
+        await client.query(
+          `UPDATE gift_cards SET balance = ROUND((balance + $2)::numeric, 2),
+                 status = CASE WHEN status = 'usado' THEN 'ativo' ELSE status END
+           WHERE code = $1`,
+          [use.code, use.amount]
+        );
+        await client.query('DELETE FROM gift_card_uses WHERE sale_id = $1', [req.params.id]);
+      }
+      const sold = (await client.query('SELECT code, value, balance, status FROM gift_cards WHERE sold_sale_id = $1', [req.params.id])).rows[0];
+      if (sold) {
+        if (Number(sold.balance) + 0.001 >= Number(sold.value)) {
+          await client.query(`UPDATE gift_cards SET status = 'cancelado' WHERE code = $1`, [sold.code]);
+        } else {
+          console.warn(`🎁 Venda ${req.params.id} cancelada mas o vale ${sold.code} já foi usado em parte — cartão mantido.`);
+        }
+      }
+    }
+
     await client.query(
       'UPDATE sales SET status=$1, payment=$2, payments=$3, canceled_by=$4, canceled_at=$5 WHERE id=$6',
       [status, payment || '', JSON.stringify(payments || []), canceled_by || '', canceled_at || '', req.params.id]
@@ -1082,6 +1137,96 @@ app.put('/api/sales/:id', async (req, res) => {
   } finally {
     client.release();
   }
+});
+
+// ═══════════════════════════════════════════
+// ═══  🎁 VALE PRESENTE                    ═══
+// ═══════════════════════════════════════════
+// Código curto sem caracteres ambíguos (sem 0/O/1/I) — ex.: VP-7K3M9X
+const GIFT_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function genGiftCode() {
+  let s = '';
+  for (let i = 0; i < 6; i++) s += GIFT_ALPHABET[Math.floor(Math.random() * GIFT_ALPHABET.length)];
+  return 'VP-' + s;
+}
+const GIFT_VALIDITY_MONTHS = 6;
+
+// Vende um vale: cria o cartão + registra a venda no caixa (forma de pagamento real).
+// Idempotente pelo sale_id gerado no PDV — replay da fila offline não duplica.
+app.post('/api/gift-cards', async (req, res) => {
+  const client = await connectWithTimeout();
+  try {
+    const b = req.body || {};
+    const value = Math.round((+b.value || 0) * 100) / 100;
+    if (!(value > 0)) return res.status(400).json({ error: 'Informe o valor do vale.' });
+    if (value > 5000) return res.status(400).json({ error: 'Valor máximo do vale: R$ 5.000,00.' });
+    const method = String(b.payment_method || 'Dinheiro').slice(0, 40);
+    const saleId = b.sale_id || genId();
+
+    // Replay? Devolve o vale já criado para esta venda
+    const existing = await queryOne('SELECT * FROM gift_cards WHERE sold_sale_id = $1', [saleId]);
+    if (existing) return res.json({ card: existing, sale_id: saleId, replay: true });
+
+    let code = genGiftCode();
+    await client.query('BEGIN');
+    for (let i = 0; i < 5; i++) {
+      const ins = await client.query(
+        `INSERT INTO gift_cards (code, value, balance, buyer, buyer_phone, to_name, sold_sale_id, store_id, seller, expires_at)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8, NOW() + ($9 || ' months')::interval)
+         ON CONFLICT (code) DO NOTHING`,
+        [code, value, String(b.buyer || '').slice(0, 80), String(b.buyer_phone || '').slice(0, 20),
+         String(b.to_name || '').slice(0, 80), saleId, b.store_id || '', b.seller || '', String(GIFT_VALIDITY_MONTHS)]
+      );
+      if (ins.rowCount > 0) break;
+      code = genGiftCode();
+      if (i === 4) throw new Error('Não consegui gerar um código único — tente de novo.');
+    }
+
+    // Venda no caixa: dinheiro entra HOJE; o resgate futuro sai como forma "Vale Presente"
+    await client.query(
+      `INSERT INTO sales (id, store_id, date, customer, customer_id, customer_whatsapp, seller, seller_id, items, subtotal, discount, discount_label, total, payment, payments, status, cupom)
+       VALUES ($1,$2,$3,$4,'','', $5,$6,$7,$8,0,'',$8,$9,$10,'Concluída',$11)
+       ON CONFLICT (id) DO NOTHING`,
+      [saleId, b.store_id || '', today(), b.buyer || 'Avulso', b.seller || '', b.seller_id || '',
+       JSON.stringify([{ id: 'vale-presente', name: '🎁 Vale Presente ' + code + (b.to_name ? ' p/ ' + b.to_name : ''), qty: 1, price: value }]),
+       value, method + ': ' + value.toFixed(2), JSON.stringify([{ method, value }]), code]
+    );
+    await client.query('COMMIT');
+
+    const card = await queryOne('SELECT * FROM gift_cards WHERE code = $1', [code]);
+    res.json({ card, sale_id: saleId });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (!res.headersSent) res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+// Consulta saldo/validade de um vale (qualquer usuário logado — caixa confere na hora)
+app.get('/api/gift-cards/:code', async (req, res) => {
+  try {
+    let raw = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (raw.startsWith('VP')) raw = raw.slice(2);
+    const code = 'VP-' + raw;
+    const gc = await queryOne('SELECT * FROM gift_cards WHERE code = $1', [code]);
+    if (!gc) return res.status(404).json({ error: 'Vale presente não encontrado — confira o código.' });
+    const expired = gc.expires_at && new Date(gc.expires_at) < new Date();
+    res.json({ ...gc, expired, usable: gc.status === 'ativo' && !expired && +gc.balance > 0 });
+  } catch (e) { if (!res.headersSent) res.status(500).json({ error: e.message }); }
+});
+
+// Lista vales (gestão) — mais recentes primeiro, com uso agregado
+app.get('/api/gift-cards', requireRole('admin', 'gestor', 'gerente'), async (req, res) => {
+  try {
+    const rows = await queryAll(
+      `SELECT g.*, COALESCE(u.used, 0) AS used_total, u.last_use
+       FROM gift_cards g
+       LEFT JOIN (SELECT code, SUM(amount) used, MAX(created_at) last_use FROM gift_card_uses GROUP BY code) u ON u.code = g.code
+       ORDER BY g.created_at DESC LIMIT 200`
+    );
+    res.json(rows);
+  } catch (e) { if (!res.headersSent) res.status(500).json({ error: e.message }); }
 });
 
 // ═══════════════════════════════════════════
@@ -2583,6 +2728,29 @@ initDB().then(async () => {
   )`).catch(err => console.error('transfers:', err.message));
   await queryRun(`CREATE INDEX IF NOT EXISTS transfers_from_idx ON transfers (from_stock_id, created_at DESC)`).catch(() => {});
   await queryRun(`CREATE INDEX IF NOT EXISTS transfers_to_idx ON transfers (to_stock_id, created_at DESC)`).catch(() => {});
+  // 🎁 Vale Presente: vendido no PDV (vira código VP-XXXXX) e aceito como pagamento
+  // em qualquer loja. Saldo parcial permitido; uso amarrado à venda (idempotente).
+  await queryRun(`CREATE TABLE IF NOT EXISTS gift_cards (
+    code TEXT PRIMARY KEY,
+    value NUMERIC NOT NULL,
+    balance NUMERIC NOT NULL,
+    buyer TEXT DEFAULT '',
+    buyer_phone TEXT DEFAULT '',
+    to_name TEXT DEFAULT '',
+    sold_sale_id TEXT,
+    store_id TEXT DEFAULT '',
+    seller TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ativo',
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`).catch(err => console.error('gift_cards:', err.message));
+  await queryRun(`CREATE TABLE IF NOT EXISTS gift_card_uses (
+    sale_id TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    amount NUMERIC NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`).catch(err => console.error('gift_card_uses:', err.message));
+  await queryRun(`CREATE INDEX IF NOT EXISTS gift_card_uses_code ON gift_card_uses (code)`).catch(() => {});
   loyalty.scheduleDailyJob(pool); // Cliente Black: expiração de saldo, níveis, avisos (03h BRT)
 }).catch(err => {
   console.error('❌ Falha ao inicializar banco:', err.message);

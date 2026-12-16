@@ -367,6 +367,11 @@ const api = {
   decideDiscountAuth(id, approved) { return this._directFetch(`/discount-auth/${id}/decide`, { method: 'POST', body: { approved } }); },
   cancelDiscountAuth(id) { return this._directFetch(`/discount-auth/${id}/cancel`, { method: 'POST' }); },
 
+  // 🎁 Vale Presente — fetch direto, sem fila offline (código e saldo vêm do servidor)
+  sellGiftCard(data) { return this._directFetch('/gift-cards', { method: 'POST', body: data }); },
+  checkGiftCard(code) { return this._directFetch(`/gift-cards/${encodeURIComponent(code)}`); },
+  listGiftCards() { return this._directFetch('/gift-cards'); },
+
   // Peças no site (checkout): pendências de conferência física por loja (foto obrigatória)
   getSiteLinks() { return this._directFetch('/site-links'); },
   confirmSiteConf(data) { return this._directFetch('/site-confs', { method: 'POST', body: data }); },
