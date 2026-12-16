@@ -124,6 +124,9 @@ const requireRole = (...allowedRoles) => (req, res, next) => {
 // ─── CLIENTE BLACK — quote, cadastro, config, dashboard, jobs ───
 app.use('/api', loyalty.router(pool, { requireRole }));
 
+// ─── 🎙️ ESCUTA DO CAIXA — anti "venda por fora" (upload, análise e painel) ───
+require('./escuta').setup(app, pool, requireRole);
+
 // Tela de etiquetas manda o lote pra fila do agente (precisa estar logado no ERP)
 app.post('/api/labels/queue', async (req, res) => {
   const labels = Array.isArray(req.body?.labels) ? req.body.labels : [];

@@ -988,6 +988,7 @@ export default function App() {
     { id:"comissoes", label:"Comissões", icon:I.award, perm:"comissoes" },
     { id:"caixa", label:"Caixa", icon:I.store, perm:"caixa" },
     { id:"caixas-admin", label:"Gestão de Caixas", icon:I.key, perm:"caixa_admin" },
+    { id:"escuta", label:"Escuta Caixa", icon:I.key, perm:"all" },
     { id:"trocas", label:"Trocas", icon:I.cart, perm:"trocas" },
     { id:"etiquetas", label:"Etiquetas", icon:I.printer, perm:"etiquetas" },
     { id:"fidelidade", label:"Fidelidade", icon:I.star, perm:"fidelidade" },
@@ -1032,6 +1033,10 @@ export default function App() {
   return (
     <div style={S.app}>
       <style>{CSS}</style>
+
+      {/* 🎙️ Escuta do Caixa — grava neste dispositivo se a escuta global estiver
+          ligada E este PC tiver sido marcado como caixa (clique no microfone) */}
+      {!!appSettings?.escuta?.enabled && <EscutaRecorder activeStore={activeStore} loggedUser={loggedUser} />}
 
       {/* BANNER OFFLINE */}
       {(!isOnline || offlineQueue > 0) && <div style={{position:"fixed",top:0,left:0,right:0,zIndex:9999,padding:"6px 16px",background:isOnline?"linear-gradient(90deg,#1565C0,#0D47A1)":"linear-gradient(90deg,#B71C1C,#880E4F)",color:"#fff",fontSize:12,fontWeight:700,fontFamily:"Outfit,sans-serif",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
@@ -1125,6 +1130,8 @@ export default function App() {
 
           {/* GESTÃO DE CAIXAS (admin) */}
           {tab==="caixas-admin" && <CaixaGestaoModule {...{showToast,loggedUser,users}} />}
+
+          {tab==="escuta" && <EscutaModule {...{showToast,appSettings,setAppSettings}} />}
 
           {/* RH / FOLHA */}
           {tab==="rh" && <RHModule {...{employees,setEmployees,payrolls,setPayrolls,advances,showToast}} />}
@@ -5986,6 +5993,186 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
 // ═══════════════════════════════════════════════
 // ═══  CONFIGURAÇÕES (admin) — limites do ERP  ═══
 // ═══════════════════════════════════════════════
+// ════════════════════════════════════════
+// ═══  🎙️ ESCUTA DO CAIXA (anti venda por fora)  ═══
+// ════════════════════════════════════════
+// Gravador: roda em qualquer aba enquanto o usuário está logado, MAS só grava se
+// a escuta global (settings.escuta.enabled) estiver ligada E este dispositivo
+// tiver sido marcado como caixa (bolinha 🎙️ no canto inferior esquerdo).
+// Blocos de ~5 min sobem direto pro servidor; se falhar, o bloco é perdido (sem fila).
+function EscutaRecorder({activeStore,loggedUser}){
+  const [deviceOn,setDeviceOn]=useState(()=>{try{return localStorage.getItem("dblack_escuta_device")==="1";}catch{return false;}});
+  const [recState,setRecState]=useState("off"); // off | rec | erro
+  const ref=useRef({});
+  const CHUNK_MS=5*60*1000;
+
+  const pararTudo=()=>{
+    const r=ref.current;
+    try{clearTimeout(r.timer);}catch{}
+    try{if(r.rec&&r.rec.state!=="inactive")r.rec.stop();}catch{}
+    try{if(r.stream)r.stream.getTracks().forEach(t=>t.stop());}catch{}
+    ref.current={};
+  };
+
+  useEffect(()=>{
+    if(!deviceOn){pararTudo();setRecState("off");return;}
+    let cancelado=false;
+    const b64=(blob)=>new Promise((ok,err)=>{const fr=new FileReader();fr.onload=()=>ok(String(fr.result).split(",")[1]);fr.onerror=err;fr.readAsDataURL(blob);});
+    const ciclo=()=>{
+      const stream=ref.current.stream;
+      if(!stream||cancelado)return;
+      const mime=window.MediaRecorder&&MediaRecorder.isTypeSupported("audio/webm;codecs=opus")?"audio/webm;codecs=opus":"audio/webm";
+      const rec=new MediaRecorder(stream,{mimeType:mime,audioBitsPerSecond:32000});
+      const partes=[];const inicio=new Date();
+      rec.ondataavailable=(e)=>{if(e.data&&e.data.size)partes.push(e.data);};
+      rec.onstop=async()=>{
+        const fim=new Date();
+        try{
+          const blob=new Blob(partes,{type:mime});
+          // Blocos minúsculos (reload imediato) não valem o upload
+          if(blob.size>4000&&navigator.onLine){
+            await api.sendEscutaChunk({id:genId()+genId()+genId(),store_id:activeStore,started_at:inicio.toISOString(),
+              ended_at:fim.toISOString(),mime,b64:await b64(blob),device:"pdv-web",user_name:loggedUser?.name||""});
+          }
+        }catch(e){/* bloco perdido, o próximo segue */}
+        if(!cancelado)ciclo();
+      };
+      rec.start();
+      ref.current.rec=rec;
+      ref.current.timer=setTimeout(()=>{try{rec.stop();}catch{}},CHUNK_MS);
+    };
+    (async()=>{
+      try{
+        const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true}});
+        if(cancelado){stream.getTracks().forEach(t=>t.stop());return;}
+        ref.current.stream=stream;
+        setRecState("rec");
+        ciclo();
+      }catch(e){setRecState("erro");}
+    })();
+    return()=>{cancelado=true;pararTudo();};
+  },[deviceOn,activeStore]);
+
+  const toggle=()=>{
+    const next=!deviceOn;
+    if(next&&!window.confirm("Marcar ESTE computador como caixa monitorado?\nO microfone vai gravar o áudio do caixa enquanto o ERP estiver aberto."))return;
+    try{localStorage.setItem("dblack_escuta_device",next?"1":"0");}catch{}
+    setDeviceOn(next);
+  };
+
+  const cor=recState==="rec"?C.grn:recState==="erro"?C.red:"rgba(255,255,255,0.25)";
+  const titulo=recState==="rec"?"Escuta ativa — gravando o áudio do caixa":recState==="erro"?"Escuta: microfone bloqueado ou indisponível — clique no cadeado do navegador e permita o microfone":"Escuta desligada neste dispositivo — clique para marcar este PC como caixa";
+  return(
+    <div onClick={toggle} title={titulo}
+      style={{position:"fixed",bottom:8,left:8,zIndex:2800,cursor:"pointer",display:"flex",alignItems:"center",gap:5,
+        background:"rgba(10,10,12,0.85)",border:`1px solid ${cor}`,borderRadius:20,padding:"3px 9px",fontSize:12,userSelect:"none"}}>
+      <span>🎙️</span>
+      <span style={{width:7,height:7,borderRadius:"50%",background:cor,animation:recState==="rec"?"pulse 1.6s infinite":"none"}}/>
+    </div>
+  );
+}
+
+function EscutaModule({showToast,appSettings,setAppSettings}){
+  const enabled=!!appSettings?.escuta?.enabled;
+  const [flags,setFlags]=useState([]);
+  const [status,setStatus]=useState([]);
+  const [loading,setLoading]=useState(true);
+  const [audioUrl,setAudioUrl]=useState({}); // id -> blobUrl
+  const [verTrans,setVerTrans]=useState({});
+  const nomeLoja=(id)=>STORES.find(s=>s.id===id)?.name?.replace("D'Black ","")||id;
+  const dt=(x)=>new Date(x).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  const hora=(x)=>new Date(x).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+
+  const carregar=async()=>{
+    setLoading(true);
+    try{
+      const [f,st]=await Promise.all([api.getEscutaFlags(),api.getEscutaStatus()]);
+      setFlags(f);setStatus(st);
+    }catch(e){showToast(e.message,"error");}
+    setLoading(false);
+  };
+  useEffect(()=>{carregar();},[]);
+
+  const toggleGlobal=async()=>{
+    const value={...(appSettings?.escuta||{}),enabled:!enabled};
+    try{
+      await api.saveSetting("escuta",value);
+      setAppSettings(prev=>({...prev,escuta:value}));
+      showToast(value.enabled?"Escuta LIGADA — ative o 🎙️ em cada PC de caixa":"Escuta desligada em todas as lojas","success");
+    }catch(e){showToast(e.message,"error");}
+  };
+
+  const ouvir=async(id)=>{
+    try{const url=await api.fetchEscutaAudio(id);setAudioUrl(p=>({...p,[id]:url}));}
+    catch(e){showToast(e.message,"error");}
+  };
+  const marcarVisto=async(id)=>{
+    try{await api.reviewEscutaFlag(id);setFlags(fs=>fs.map(f=>f.id===id?{...f,reviewed:true}:f));}
+    catch(e){showToast(e.message,"error");}
+  };
+
+  const pendentesFlags=flags.filter(f=>!f.reviewed);
+  return(
+    <div>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:10,marginBottom:14}}>
+        <h2 style={{margin:0}}>🎙️ Escuta do Caixa</h2>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={carregar} style={{...S.secBtn}}>↻ Atualizar</button>
+          <button onClick={toggleGlobal} style={{...S.primBtn,background:enabled?C.red:C.grn,color:"#000"}}>
+            {enabled?"⏸ Desligar escuta":"▶ Ligar escuta"}
+          </button>
+        </div>
+      </div>
+
+      <div style={{...S.card,marginBottom:14,fontSize:13,color:C.dim,lineHeight:1.6}}>
+        A IA transcreve o áudio do caixa e cruza com as vendas registradas: conversa de fechamento com valor falado
+        e <b style={{color:C.txt}}>nenhuma venda correspondente</b> na janela de tempo vira alerta aqui e no WhatsApp (Black).
+        Áudio sem alerta é apagado na hora; com alerta, some em 30 dias. Para gravar, abra o ERP no PC do caixa e clique
+        no <b style={{color:C.txt}}>🎙️ no canto inferior esquerdo</b> (uma vez por computador) — e mantenha o aviso de
+        "ambiente monitorado por áudio e vídeo" visível na loja.
+      </div>
+
+      <div style={{...S.card,marginBottom:14}}>
+        <h3 style={S.cardTitle}>Status (últimas 24h)</h3>
+        {status.length===0&&<div style={{color:C.dim,fontSize:13}}>Nenhum bloco de áudio recebido nas últimas 24h.</div>}
+        {status.map(s=>(
+          <div key={s.store_id} style={{display:"flex",gap:14,flexWrap:"wrap",padding:"6px 0",borderBottom:`1px solid ${C.brd}`,fontSize:13}}>
+            <b style={{minWidth:110}}>{nomeLoja(s.store_id)}</b>
+            <span>{s.blocos} blocos</span>
+            <span style={{color:C.dim}}>último: {hora(s.ultimo)}</span>
+            {s.pendentes>0&&<span style={{color:C.blu}}>{s.pendentes} na fila</span>}
+            {s.flags>0&&<span style={{color:C.red}}>🚨 {s.flags} alerta(s)</span>}
+          </div>
+        ))}
+      </div>
+
+      <div style={S.card}>
+        <h3 style={S.cardTitle}>🚨 Alertas {pendentesFlags.length>0&&<span style={{color:C.red}}>({pendentesFlags.length} sem revisar)</span>}</h3>
+        {loading&&<div style={{color:C.dim}}>Carregando…</div>}
+        {!loading&&flags.length===0&&<div style={{color:C.dim,fontSize:13}}>Nenhum alerta até agora. 👊</div>}
+        {flags.map(f=>(
+          <div key={f.id} style={{border:`1px solid ${f.reviewed?C.brd:"rgba(255,82,82,0.4)"}`,borderRadius:10,padding:"10px 12px",marginBottom:10,opacity:f.reviewed?0.65:1}}>
+            <div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center",marginBottom:6,fontSize:13}}>
+              <b>{nomeLoja(f.store_id)}</b>
+              <span style={{color:C.dim}}>{dt(f.started_at)}–{hora(f.ended_at)}</span>
+              {f.user_name&&<span style={{color:C.dim}}>op.: {f.user_name}</span>}
+              {f.reviewed&&<span style={{color:C.grn,fontSize:12}}>✓ visto</span>}
+            </div>
+            <div style={{fontSize:13,marginBottom:8}}>{f.flag_reason}</div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+              {f.has_audio&&!audioUrl[f.id]&&<button onClick={()=>ouvir(f.id)} style={{...S.smBtn}}>▶ Ouvir áudio</button>}
+              {audioUrl[f.id]&&<audio controls src={audioUrl[f.id]} style={{height:32,maxWidth:"100%"}}/>}
+              <button onClick={()=>setVerTrans(p=>({...p,[f.id]:!p[f.id]}))} style={{...S.smBtn}}>{verTrans[f.id]?"Esconder":"📄 Transcrição"}</button>
+              {!f.reviewed&&<button onClick={()=>marcarVisto(f.id)} style={{...S.smBtn,color:C.grn}}>✓ Marcar visto</button>}
+            </div>
+            {verTrans[f.id]&&<div style={{marginTop:8,padding:10,background:C.s1,borderRadius:8,fontSize:12,color:C.dim,whiteSpace:"pre-wrap",maxHeight:220,overflow:"auto"}}>{f.transcript||"(sem transcrição)"}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ConfigModule({appSettings,setAppSettings,showToast}){
   const savedPct=+(appSettings?.discount_limit?.percent)||0;
   const [limitPct,setLimitPct]=useState(savedPct?String(savedPct):"");

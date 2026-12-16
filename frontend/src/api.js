@@ -367,6 +367,18 @@ const api = {
   decideDiscountAuth(id, approved) { return this._directFetch(`/discount-auth/${id}/decide`, { method: 'POST', body: { approved } }); },
   cancelDiscountAuth(id) { return this._directFetch(`/discount-auth/${id}/cancel`, { method: 'POST' }); },
 
+  // 🎙️ Escuta do Caixa — fetch direto, sem fila offline (áudio só serve fresco)
+  sendEscutaChunk(data) { return this._directFetch('/escuta/chunks', { method: 'POST', body: data }); },
+  getEscutaFlags() { return this._directFetch('/escuta/flags'); },
+  getEscutaStatus() { return this._directFetch('/escuta/status'); },
+  reviewEscutaFlag(id) { return this._directFetch(`/escuta/chunks/${encodeURIComponent(id)}/review`, { method: 'POST' }); },
+  async fetchEscutaAudio(id) {
+    const res = await fetch(`${BASE}/escuta/chunks/${encodeURIComponent(id)}/audio`,
+      { headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {} });
+    if (!res.ok) throw new Error('Áudio não disponível (apagado ou ainda processando)');
+    return URL.createObjectURL(await res.blob());
+  },
+
   // 🎁 Vale Presente — fetch direto, sem fila offline (código e saldo vêm do servidor)
   sellGiftCard(data) { return this._directFetch('/gift-cards', { method: 'POST', body: data }); },
   checkGiftCard(code) { return this._directFetch(`/gift-cards/${encodeURIComponent(code)}`); },
