@@ -665,7 +665,15 @@ app.post('/api/products', async (req, res) => {
     }
 
     res.json({ id, ...p, cost, margin, variations: p.variations || [] });
-  } catch (e) { if (!res.headersSent) res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    if (res.headersSent) return;
+    // 23505 = unique_violation: antes devolvia 500 genérico e o caixa tentava de novo às cegas
+    if (e.code === '23505') {
+      const campo = /sku/i.test(e.constraint || '') ? 'SKU' : /ean/i.test(e.constraint || '') ? 'EAN' : 'SKU/EAN';
+      return res.status(400).json({ error: `${campo} já cadastrado em outro produto — busque pelo código antes de cadastrar de novo` });
+    }
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.put('/api/products/:id', async (req, res) => {
