@@ -7181,6 +7181,10 @@ function EtiquetasModule({storeProducts,showToast}){
   // 04/11: impressão vai pro AGENTE local da L42 (fila /api/labels/queue) — sai sozinha,
   // sem janela do Chrome (que girava a etiqueta). O navegador fica como reserva.
   const [enviandoFila,setEnviandoFila]=useState(false);
+  // 22/12: destino da fila — 'elgin' = L42 da loja, 'zebra' = Zebra da matriz.
+  // Fica salvo por dispositivo (localStorage): cada PC escolhe uma vez e pronto.
+  const [impressoraFila,setImpressoraFila]=useState(()=>{try{return localStorage.getItem('etq_impressora')||'elgin'}catch{return 'elgin'}});
+  const trocaImpressora=(v)=>{setImpressoraFila(v);try{localStorage.setItem('etq_impressora',v)}catch{}};
   const filtered=storeProducts.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())||p.sku.toLowerCase().includes(search.toLowerCase())||(p.ean||"").includes(search));
   // Fila por produto+tamanho — cada tamanho vira etiquetas próprias
   const prodSizes=(p)=>(p.variations||[]).length?p.variations:(p.size?[p.size]:[]);
@@ -7435,8 +7439,8 @@ function EtiquetasModule({storeProducts,showToast}){
     if(labels.length===0)return showToast("Fila vazia!","error");
     setEnviandoFila(true);
     try{
-      await api._directFetch('/labels/queue',{method:'POST',body:{labels}});
-      showToast(`🖨️ ${totalLabels} etiqueta${totalLabels>1?"s":""} enviada${totalLabels>1?"s":""} pra impressora!`,"success");
+      await api._directFetch('/labels/queue',{method:'POST',body:{labels,printer:impressoraFila}});
+      showToast(`🖨️ ${totalLabels} etiqueta${totalLabels>1?"s":""} enviada${totalLabels>1?"s":""} pra ${impressoraFila==="zebra"?"Zebra da matriz":"L42 da loja"}!`,"success");
       setQueue([]);
     }catch(e){showToast("Falha ao enviar: "+(e?.message||"erro de rede"),"error");}
     setEnviandoFila(false);
@@ -7449,7 +7453,7 @@ function EtiquetasModule({storeProducts,showToast}){
           <span style={{fontSize:28}}>🏷️</span>
           <div style={{flex:1}}>
             <div style={{fontSize:14,fontWeight:700}}>{formato==="40x40"?"Etiquetas 40x40mm":"Etiquetas TAG 50x75mm"}</div>
-            <div style={{fontSize:11,color:C.dim}}>{formato==="40x40"?"Avulsa adesiva — Elgin L42 Pro Full":"VTAG 2 colunas — Elgin L42 Pro Full"}</div>
+            <div style={{fontSize:11,color:C.dim}}>{formato==="40x40"?"Avulsa adesiva":"VTAG 2 colunas"} — {impressoraFila==="zebra"?"Zebra da matriz":"Elgin L42 da loja"}</div>
           </div>
           <div style={{padding:"6px 10px",borderRadius:7,fontSize:11,fontWeight:800,border:`1px solid ${C.gold}`,background:"rgba(255,215,64,.12)",color:C.gold}}>50×75</div>
         </div>
@@ -7475,6 +7479,10 @@ function EtiquetasModule({storeProducts,showToast}){
         <div style={S.card}>
           <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:10}}>
             {I.printer}<span style={{fontSize:13,fontWeight:700,color:C.gold}}>Fila de Impressão ({totalLabels})</span>
+          </div>
+          <div style={{display:"flex",gap:6,marginBottom:10}}>
+            {[["zebra","🏠 Matriz (Zebra)"],["elgin","🏪 Loja (L42)"]].map(([v,l])=>
+              <button key={v} onClick={()=>trocaImpressora(v)} style={{...S.payBtn,flex:1,fontSize:11,...(impressoraFila===v?S.payAct:{})}}>{l}</button>)}
           </div>
           {queue.length===0?<div style={{textAlign:"center",padding:20,color:C.dim,fontSize:11}}>🏷️ Clique nos produtos para adicionar</div>:
           <div>
