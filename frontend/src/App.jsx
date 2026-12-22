@@ -3249,6 +3249,7 @@ function ProdutosModule({catalog,setCatalog,stock,setStock,showToast,catalogLoad
       setStock(prev=>{const n={...prev};Object.keys(n).forEach(sid=>{n[sid]={...n[sid],[newProd.id]:0};});return n;});
       setOfferNew(o=>({...o,name:"",avista:"",card:"",sizes:""}));
       showToast("🔥 "+name+" cadastrado: "+fmt(av)+" à vista / "+fmt(card)+" cartão ("+newProd.sku+")");
+      askPrintLabels(newProd,vars);
     }catch(e){
       showToast("ERRO ao cadastrar: "+(e.message||"tente novamente"),"error");
     }finally{
@@ -3275,6 +3276,31 @@ function ProdutosModule({catalog,setCatalog,stock,setStock,showToast,catalogLoad
 
   const hasMore=filtered.length>visibleCount;
 
+  // 22/12: pós-cadastro, pergunta se já imprime a etiqueta de preço — de QUALQUER
+  // dispositivo: vai pra fila do servidor (printer 'zebra') e o agente da Zebra
+  // da matriz imprime sozinho, sem precisar abrir nada no PC do escritório.
+  const [printAsk,setPrintAsk]=useState(null);   // produto recém-cadastrado
+  const [printQty,setPrintQty]=useState({});     // qtd de etiquetas por tamanho
+  const [printSending,setPrintSending]=useState(false);
+  const askPrintLabels=(prod,vars)=>{
+    const sizes=(vars&&vars.length)?vars:(prod.size?[prod.size]:[""]);
+    setPrintQty(Object.fromEntries(sizes.map(s=>[s,1])));
+    setPrintAsk(prod);
+  };
+  const sendPrintLabels=async()=>{
+    if(!printAsk||printSending)return;
+    const labels=Object.entries(printQty).filter(([,q])=>+q>0).map(([size,q])=>({sku:printAsk.sku||"",name:printAsk.name||"",ean:printAsk.ean||"",price:+printAsk.price||0,priceAvista:+printAsk.priceAvista||0,size,qty:+q}));
+    if(!labels.length)return showToast("Informe a quantidade de etiquetas","error");
+    setPrintSending(true);
+    try{
+      await api._directFetch('/labels/queue',{method:'POST',body:{labels,printer:'zebra'}});
+      const tot=labels.reduce((s,l)=>s+l.qty,0);
+      showToast(`🖨️ ${tot} etiqueta${tot>1?"s":""} saindo na Zebra da matriz!`,"success");
+      setPrintAsk(null);
+    }catch(e){showToast("Falha ao enviar: "+(e?.message||"erro de rede"),"error");}
+    setPrintSending(false);
+  };
+
   // Save product (add or edit)
   const [saving,setSaving]=useState(false);
   const saveProduct=async()=>{
@@ -3299,6 +3325,7 @@ function ProdutosModule({catalog,setCatalog,stock,setStock,showToast,catalogLoad
         setCatalog(prev=>[newProd,...prev]);
         setStock(prev=>{const n={...prev};Object.keys(n).forEach(sid=>{n[sid]={...n[sid],[newProd.id]:0};});return n;});
         showToast("Produto cadastrado!");
+        askPrintLabels(newProd,vars);
       }
       setNp(newEmpty());setShowForm(false);
     }catch(e){
@@ -3601,6 +3628,26 @@ function ProdutosModule({catalog,setCatalog,stock,setStock,showToast,catalogLoad
         <div style={{...S.formAct,marginTop:12}}>
           <button style={S.secBtn} onClick={()=>{setShowForm(false);setEditId(null);setNp(newEmpty());setFormTab("essencial");}}>Cancelar</button>
           <button style={{...S.primBtn,opacity:saving?.5:1}} onClick={saveProduct} disabled={saving}>{saving?"⏳ Salvando...":(<>{I.check} {editId?"Salvar Alterações":"Cadastrar Produto"}</>)}</button>
+        </div>
+      </div>}
+
+      {/* Pós-cadastro: imprimir etiqueta de preço na Zebra da matriz (fila do servidor) */}
+      {printAsk&&<div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.8)",zIndex:400,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+        <div style={{background:C.s1,border:`1px solid ${C.brdH}`,borderRadius:16,padding:20,width:"100%",maxWidth:420}}>
+          <div style={{fontSize:14,fontWeight:800,marginBottom:4}}>🖨️ Imprimir etiqueta de preço?</div>
+          <div style={{fontSize:12,color:C.dim,marginBottom:14,lineHeight:1.5}}>{printAsk.sku} — {printAsk.name}<br/>Sai sozinha na impressora de etiquetas da matriz (Zebra).</div>
+          {Object.keys(printQty).map(size=>(
+            <div key={size} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+              <div style={{flex:1,fontSize:13,fontWeight:700}}>{size?`TAM ${size}`:"Tamanho único"}</div>
+              <button style={S.qBtn} onClick={()=>setPrintQty(q=>({...q,[size]:Math.max(0,(+q[size]||0)-1)}))}>−</button>
+              <input style={{...S.inp,width:60,textAlign:"center"}} type="number" min="0" value={printQty[size]} onChange={e=>setPrintQty(q=>({...q,[size]:e.target.value}))} onFocus={e=>e.target.select()}/>
+              <button style={S.qBtn} onClick={()=>setPrintQty(q=>({...q,[size]:(+q[size]||0)+1}))}>+</button>
+            </div>
+          ))}
+          <div style={S.formAct}>
+            <button style={S.secBtn} onClick={()=>setPrintAsk(null)}>Agora não</button>
+            <button style={{...S.primBtn,opacity:printSending?.5:1}} onClick={sendPrintLabels} disabled={printSending}>{printSending?"⏳ Enviando...":"🖨️ Imprimir"}</button>
+          </div>
         </div>
       </div>}
 

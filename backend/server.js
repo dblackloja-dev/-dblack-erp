@@ -95,7 +95,11 @@ pool.query(`CREATE TABLE IF NOT EXISTS label_jobs (
   payload JSONB NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   printed_at TIMESTAMPTZ
-)`).catch(e => console.error('label_jobs:', e.message));
+)`).then(() =>
+  // 22/12: duas impressoras de preço — 'elgin' (L42 da loja) e 'zebra' (ZD220 da matriz).
+  // O agente da loja não manda ?printer= e segue recebendo só os jobs 'elgin'.
+  pool.query(`ALTER TABLE label_jobs ADD COLUMN IF NOT EXISTS printer TEXT DEFAULT 'elgin'`)
+).catch(e => console.error('label_jobs:', e.message));
 const labelAgentAuth = (req, res, next) => {
   const t = process.env.LABEL_AGENT_TOKEN;
   if (!t) return res.status(503).json({ error: 'LABEL_AGENT_TOKEN não configurado no servidor' });
@@ -103,7 +107,8 @@ const labelAgentAuth = (req, res, next) => {
   next();
 };
 app.get('/api/labels/pending', labelAgentAuth, async (req, res) => {
-  res.json(await queryAll('SELECT id, payload FROM label_jobs WHERE printed_at IS NULL ORDER BY id ASC LIMIT 10'));
+  const printer = req.query.printer === 'zebra' ? 'zebra' : 'elgin';
+  res.json(await queryAll("SELECT id, payload FROM label_jobs WHERE printed_at IS NULL AND COALESCE(printer,'elgin') = $1 ORDER BY id ASC LIMIT 10", [printer]));
 });
 app.post('/api/labels/:id/printed', labelAgentAuth, async (req, res) => {
   await queryRun('UPDATE label_jobs SET printed_at = NOW() WHERE id = $1', [req.params.id]);
@@ -132,7 +137,8 @@ app.post('/api/labels/queue', async (req, res) => {
   const labels = Array.isArray(req.body?.labels) ? req.body.labels : [];
   if (!labels.length) return res.status(400).json({ error: 'Nenhuma etiqueta na fila' });
   if (labels.length > 400) return res.status(400).json({ error: 'Máximo de 400 etiquetas por envio' });
-  await queryRun('INSERT INTO label_jobs (payload) VALUES ($1)', [JSON.stringify({ labels, by: req.user?.name || req.user?.username || '' })]);
+  const printer = req.body?.printer === 'zebra' ? 'zebra' : 'elgin';
+  await queryRun('INSERT INTO label_jobs (payload, printer) VALUES ($1, $2)', [JSON.stringify({ labels, by: req.user?.name || req.user?.username || '' }), printer]);
   res.json({ ok: true, count: labels.length });
 });
 
