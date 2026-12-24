@@ -5473,6 +5473,10 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
   // Payroll form — referência abre no MÊS ANTERIOR (folha paga em novembro refere-se a outubro)
   const mesAnterior=(()=>{const d=new Date();const m=d.getMonth();return m===0?`${d.getFullYear()-1}-12`:`${d.getFullYear()}-${String(m).padStart(2,"0")}`;})();
   const [pay,setPay]=useState({month:mesAnterior,empId:"",baseSalary:0,metaBonus:"",awards:"",overtime:"",storeDiscount:"",advances:"",otherDeductions:"",notes:""});
+  // 13º salário: gravado com month "YYYY-13" — ordena depois de dezembro, não conflita
+  // com a folha mensal e a trava "já pago" funciona por colaborador do mesmo jeito
+  const is13=String(pay.month||"").endsWith("-13");
+  const mesLabel=(m)=>String(m||"").endsWith("-13")?"13º "+String(m).slice(0,4):m;
 
   // Banco de horas do sistema de ponto facial (match por erp_id = employees.id)
   const PONTO_API="https://dblack-ponto-production.up.railway.app";
@@ -5480,6 +5484,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
   useEffect(()=>{
     let alive=true;
     setPontoHoras(null);
+    if(String(pay.month||"").endsWith("-13"))return; // 13º não tem banco de horas
     fetch(`${PONTO_API}/api/banco-horas?mes=${pay.month}`).then(r=>r.json()).then(d=>{
       if(!alive||!d?.colaboradores)return;
       const map={};d.colaboradores.forEach(c=>{if(c.erp_id)map[c.erp_id]=c;});
@@ -5550,7 +5555,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
     let txt=`📋 *RECIBO DE PAGAMENTO*\n`;
     txt+=`*D'BLACK${store?" — "+store.name:""}*\n\n`;
     txt+=`👤 *Colaborador:* ${p.empName}\n`;
-    txt+=`📅 *Mês Referência:* ${p.month}\n`;
+    txt+=`📅 *Referência:* ${mesLabel(p.month)}\n`;
     if(p.paidDate)txt+=`💰 *Data Pagamento:* ${fmtDate(p.paidDate)}\n`;
     txt+=`\n━━━ *PROVENTOS* ━━━\n`;
     txt+=`• Salário Base: ${fmt(p.baseSalary)}\n`;
@@ -5574,6 +5579,13 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
 
   // Select employee for payroll — calcula vales e compras em loja automaticamente
   const selectEmpForPay=async(emp)=>{
+    if(is13){
+      // 13º: sem vales/compras automáticos — valor integral sugerido; proporcional tem botão no form
+      setEmpPurchaseDetails([]);
+      setPay(p=>({...p,empId:emp.id,baseSalary:emp.salary,advances:"",storeDiscount:""}));
+      setSelectedEmp(emp);
+      return;
+    }
     const empAdvances=(advances||[]).filter(a=>(a.empId||a.emp_id)===emp.id&&(a.month||"")===pay.month);
     const totalAdvances=empAdvances.reduce((s,a)=>s+(+a.value||0),0);
     // Busca compras do colaborador no mês (desconto em folha)
@@ -5619,7 +5631,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
     setPay({month:pay.month,empId:"",baseSalary:0,metaBonus:"",awards:"",overtime:"",storeDiscount:"",advances:"",otherDeductions:"",notes:""});
     setEmpPurchaseDetails([]);
     setSelectedEmp(null);setShowPayForm(false);
-    showToast("Pagamento de "+fmt(payNet)+" processado para "+emp?.name+"!");
+    showToast((is13?"13º salário":"Pagamento")+" de "+fmt(payNet)+" processado para "+emp?.name+"!");
   };
 
   const activeEmps=employees.filter(e=>e.active);
@@ -5646,7 +5658,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
       <div style={S.kpiRow}>
         <KPI icon={I.users} label="Colaboradores" value={activeEmps.length+""} sub={employees.length+" total"} color={C.blu}/>
         <KPI icon={I.money} label="Folha Total" value={fmt(totalPayroll)} sub={payrolls.length+" pagamentos"} color={C.gold}/>
-        <KPI icon={I.chart} label={"Folha "+pay.month} value={fmt(monthTotal)} sub={monthPayrolls.length+" processados"} color={C.pur}/>
+        <KPI icon={I.chart} label={"Folha "+mesLabel(pay.month)} value={fmt(monthTotal)} sub={monthPayrolls.length+" processados"} color={C.pur}/>
       </div>
 
       {/* ═══ COLABORADORES ═══ */}
@@ -5701,8 +5713,17 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
         <div style={S.card}>
           <h3 style={S.cardTitle}>Gerar Pagamento</h3>
           <div style={{display:"flex",gap:10,marginBottom:16,alignItems:"center",flexWrap:"wrap"}}>
-            <span style={{fontSize:12,color:C.dim}}>Mês referência:</span>
-            <input style={{...S.inp,width:140}} type="month" value={pay.month} onChange={e=>setPay(p=>({...p,month:e.target.value}))}/>
+            <div style={{display:"flex",gap:6}}>
+              <button style={{...S.payBtn,...(!is13?S.payAct:{})}} onClick={()=>{if(!is13)return;setSelectedEmp(null);setEmpPurchaseDetails([]);setPay(p=>({...p,month:mesAnterior,empId:"",baseSalary:0,metaBonus:"",awards:"",overtime:"",storeDiscount:"",advances:"",otherDeductions:"",notes:""}));}}>💰 Folha mensal</button>
+              <button style={{...S.payBtn,...(is13?S.payAct:{})}} onClick={()=>{if(is13)return;setSelectedEmp(null);setEmpPurchaseDetails([]);setPay(p=>({...p,month:new Date().getFullYear()+"-13",empId:"",baseSalary:0,metaBonus:"",awards:"",overtime:"",storeDiscount:"",advances:"",otherDeductions:"",notes:""}));}}>🎄 13º salário</button>
+            </div>
+            {is13?<>
+              <span style={{fontSize:12,color:C.dim}}>Ano:</span>
+              <input style={{...S.inp,width:90}} type="number" min="2024" max="2099" value={pay.month.slice(0,4)} onChange={e=>{const a=e.target.value;if(a.length===4)setPay(p=>({...p,month:a+"-13"}));}}/>
+            </>:<>
+              <span style={{fontSize:12,color:C.dim}}>Mês referência:</span>
+              <input style={{...S.inp,width:140}} type="month" value={pay.month} onChange={e=>setPay(p=>({...p,month:e.target.value}))}/>
+            </>}
           </div>
 
           {/* Employee selector */}
@@ -5741,8 +5762,25 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
               </div>
             </div>
 
+            {/* 🎄 13º: sugestão integral × proporcional aos meses trabalhados no ano */}
+            {is13&&(()=>{
+              const ano=+pay.month.slice(0,4);
+              const adm=selectedEmp.admission?new Date(selectedEmp.admission+"T12:00:00"):null;
+              const meses=!adm||adm.getFullYear()<ano?12:adm.getFullYear()>ano?0:13-(adm.getMonth()+1);
+              const prop=Math.round((+selectedEmp.salary||0)*meses/12*100)/100;
+              return <div style={{marginBottom:14,padding:"12px 14px",borderRadius:10,background:"rgba(255,215,64,.05)",border:"1px solid rgba(255,215,64,.3)"}}>
+                <div style={{fontSize:12.5,marginBottom:8}}><b>🎄 13º salário {ano}</b> — {adm?`admissão ${fmtDate(selectedEmp.admission)} → ${meses}/12 avos no ano`:"sem data de admissão no cadastro (considere 12/12)"}</div>
+                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                  <button onClick={()=>setPay(p=>({...p,baseSalary:String(selectedEmp.salary)}))} style={{...S.smBtn,borderColor:C.gold,color:C.gold,fontWeight:700}}>Integral {fmt(selectedEmp.salary)}</button>
+                  {meses<12&&meses>0&&<button onClick={()=>setPay(p=>({...p,baseSalary:String(prop)}))} style={{...S.smBtn,borderColor:C.gold,color:C.gold,fontWeight:700}}>Proporcional {meses}/12 = {fmt(prop)}</button>}
+                  <button onClick={()=>setPay(p=>({...p,baseSalary:String(Math.round((+pay.baseSalary||0)/2*100)/100),notes:p.notes||"1ª parcela do 13º"}))} style={S.smBtn}>½ (1ª parcela)</button>
+                </div>
+                <div style={{fontSize:10,color:C.dim,marginTop:6}}>Vales e compras em loja não entram sozinhos no 13º — se quiser descontar algo, preencha à mão.</div>
+              </div>;
+            })()}
+
             {/* ⏱️ Banco de horas vindo do ponto facial — sugestão de extras/desconto */}
-            {(()=>{
+            {!is13&&(()=>{
               if(!pontoHoras)return <div style={{marginBottom:14,padding:"10px 14px",borderRadius:10,background:"rgba(108,159,255,.05)",border:"1px solid rgba(108,159,255,.2)",fontSize:12,color:C.dim}}>⏱️ Buscando banco de horas do ponto...</div>;
               const ph=pontoHoras[selectedEmp.id];
               if(!ph)return <div style={{marginBottom:14,padding:"10px 14px",borderRadius:10,background:"rgba(255,255,255,.03)",border:`1px solid ${C.brd}`,fontSize:12,color:C.dim}}>⏱️ {selectedEmp.name.split(" ")[0]} não está vinculada ao ponto facial deste mês (sem batidas ou cadastro não sincronizado).</div>;
@@ -5802,7 +5840,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
               <div>
                 <div style={{fontSize:13,fontWeight:800,color:C.grn,marginBottom:12,letterSpacing:1}}>📈 PROVENTOS</div>
                 <div style={{display:"flex",flexDirection:"column",gap:8}}>
-                  <div><label style={{fontSize:10,color:C.dim,display:"block",marginBottom:2}}>Salário Base</label><input style={{...S.inp,width:"100%",fontSize:15,fontWeight:700}} type="number" value={pay.baseSalary} onChange={e=>setPay(p=>({...p,baseSalary:e.target.value}))}/></div>
+                  <div><label style={{fontSize:10,color:C.dim,display:"block",marginBottom:2}}>{is13?"Valor do 13º":"Salário Base"}</label><input style={{...S.inp,width:"100%",fontSize:15,fontWeight:700}} type="number" value={pay.baseSalary} onChange={e=>setPay(p=>({...p,baseSalary:e.target.value}))}/></div>
                   <div><label style={{fontSize:10,color:C.dim,display:"block",marginBottom:2}}>Bônus por Meta</label><input style={{...S.inp,width:"100%"}} type="number" placeholder="0,00" value={pay.metaBonus} onChange={e=>setPay(p=>({...p,metaBonus:e.target.value}))}/></div>
                   <div><label style={{fontSize:10,color:C.dim,display:"block",marginBottom:2}}>Premiações</label><input style={{...S.inp,width:"100%"}} type="number" placeholder="0,00" value={pay.awards} onChange={e=>setPay(p=>({...p,awards:e.target.value}))}/></div>
                   <div><label style={{fontSize:10,color:C.dim,display:"block",marginBottom:2}}>Horas Extras (R$)</label><input style={{...S.inp,width:"100%"}} type="number" placeholder="0,00" value={pay.overtime} onChange={e=>setPay(p=>({...p,overtime:e.target.value}))}/></div>
@@ -5869,7 +5907,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
               const mPays=payrolls.filter(p=>p.month===month);
               const mTotal=mPays.reduce((s,p)=>s+p.netPay,0);
               return <div key={month} style={{display:"flex",justifyContent:"space-between",padding:"8px 0",borderBottom:`1px solid ${C.brd}`,fontSize:13}}>
-                <span style={{fontWeight:600}}>{month}</span>
+                <span style={{fontWeight:600}}>{mesLabel(month)}</span>
                 <span style={{color:C.dim}}>{mPays.length} pagamentos</span>
                 <span style={{fontWeight:700,color:C.gold}}>{fmt(mTotal)}</span>
               </div>;
@@ -5884,7 +5922,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
           </tr></thead><tbody>{payrolls.map(p=>{
             const store=STORES.find(s=>s.id===p.storeId);
             return <tr key={p.id} style={S.tr}>
-              <td style={{...S.td,fontWeight:600}}>{p.month}</td>
+              <td style={{...S.td,fontWeight:600}}>{mesLabel(p.month)}</td>
               <td style={{...S.td,fontWeight:700}}>{p.empName}</td>
               <td style={{...S.td,color:store?.color,fontSize:11}}>{store?.name?.replace("D'Black ","")}</td>
               <td style={S.td}>{fmt(p.baseSalary)}</td>
@@ -5968,7 +6006,7 @@ function RHModule({employees,setEmployees,payrolls,setPayrolls,advances,showToas
                 <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>CPF</span><strong style={{fontSize:11}}>{receiptData.empCpf||"—"}</strong></div>
                 <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>CARGO</span><strong style={{fontSize:11}}>{receiptData.empRole}</strong></div>
                 <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>LOJA</span><strong style={{fontSize:11}}>{receiptData.storeName}</strong></div>
-                <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>MÊS REFERÊNCIA</span><strong style={{fontSize:11}}>{receiptData.month}</strong></div>
+                <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>REFERÊNCIA</span><strong style={{fontSize:11}}>{mesLabel(receiptData.month)}</strong></div>
                 <div><span style={{fontSize:8,color:"#888",display:"block",letterSpacing:1}}>DATA PAGAMENTO</span><strong style={{fontSize:11}}>{fmtDate(receiptData.paidDate)}</strong></div>
               </div>
 
